@@ -2,7 +2,7 @@
 
 ## Summary
 
-The Phase 1 code is written and passes type checking, automated tests and an Android JavaScript bundle export. **It has not been compiled into an Android app or run on a device**: the build environment had no Android SDK and could not reach Google's or Maven's servers. Phase 1 is not complete until the device checks below pass.
+The Phase 1 code is written and passes type checking, automated tests and an Android JavaScript bundle export. **The release APK builds in GitHub Actions (arm64), but it has not been run on a device.** The original build environment had no Android SDK. Phase 1 is not complete until the device checks below pass.
 
 ## Files
 
@@ -13,7 +13,7 @@ There was no existing code. The project started from Expo's SDK 58 default templ
 - `src/services/`: database and migrations, file storage, video probe, future processing interfaces, service provider
 - `src/components/`, `src/theme/`, `src/types/`, `src/utils/`
 - `tests/`: three suites and two fakes
-- Rewritten: `package.json`, `app.json`, `README.md`, app icons. Modified: `tsconfig.json`. Added: `eas.json`
+- Rewritten: `package.json`, `app.json`, `README.md`, app icons. Modified: `tsconfig.json`. Added: `eas.json`, `.github/workflows/android-apk.yml`
 
 ## Architecture decisions
 
@@ -57,7 +57,7 @@ Screen tests use the real screens and SQL (on Node's SQLite), with the picker, v
 | 11 | Reopen and delete | Passes | Not run |
 | 12 | Theme switching | Selection and saving pass; appearance not checked | Not run |
 | 13 | No TypeScript errors | Passes | n/a |
-| 14 | Android build | **Not verified** | Not run |
+| 14 | Android build | Release APK builds in GitHub Actions; development build not tried | Not run |
 
 ## Device checklist
 
@@ -71,7 +71,7 @@ Screen tests use the real screens and SQL (on Node's SQLite), with the picker, v
 
 ## Known limitations
 
-- Not yet run on Android; layout and native behaviour are unchecked.
+- Not yet run on an Android device; layout and native behaviour are unchecked.
 - A very large video needs free space for the picker's copy and takes time to import.
 - An unsaved import is lost if the app is closed or Android stops it.
 - No project renaming.

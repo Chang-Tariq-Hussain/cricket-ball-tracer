@@ -2,7 +2,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'phase-*']
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -26,3 +26,34 @@ jobs:
         with:
           name: cricket-ball-tracer-apk
           path: android/app/build/outputs/apk/release/app-release.apk
+
+  emulator-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      - run: npx expo prebuild --platform android --no-install
+      - name: Allow the emulator to use hardware virtualisation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          script: cd android && ./gradlew :frame-extractor:testDebugUnitTest :frame-extractor:connectedDebugAndroidTest -PreactNativeArchitectures=x86_64
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-test-reports
+          path: modules/frame-extractor/android/build/reports
+          if-no-files-found: ignore

@@ -71,6 +71,10 @@ export class ProjectService {
     return project ? this.hydrate(project) : null;
   }
 
+  setStatus(id: string, status: Project['status']): Promise<void> {
+    return this.repository.setStatus(id, status, this.now());
+  }
+
   /** Row first: an interrupted delete leaves an orphan folder, never a broken project. */
   async delete(id: string): Promise<void> {
     await this.repository.remove(id);

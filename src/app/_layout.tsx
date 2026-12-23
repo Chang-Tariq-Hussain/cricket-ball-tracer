@@ -39,6 +39,7 @@ function Navigator() {
         <Stack.Screen name="preview" options={{ title: 'Preview' }} />
         <Stack.Screen name="prepare" options={{ title: 'Prepare analysis' }} />
         <Stack.Screen name="project/[id]" options={{ title: 'Project' }} />
+        <Stack.Screen name="frames/[id]" options={{ title: 'Frame Explorer' }} />
         <Stack.Screen name="settings" options={{ title: 'Settings' }} />
       </Stack>
     </NavigationTheme>

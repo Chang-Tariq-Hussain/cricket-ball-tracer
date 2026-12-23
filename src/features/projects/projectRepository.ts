@@ -36,6 +36,10 @@ export class ProjectRepository {
     return this.db.getFirstAsync<Project>('SELECT * FROM projects WHERE id = ?', [id]);
   }
 
+  async setStatus(id: string, status: Project['status'], updatedAt: number): Promise<void> {
+    await this.db.runAsync('UPDATE projects SET status = ?, updatedAt = ? WHERE id = ?', [status, updatedAt, id]);
+  }
+
   async remove(id: string): Promise<void> {
     await this.db.runAsync('DELETE FROM projects WHERE id = ?', [id]);
   }

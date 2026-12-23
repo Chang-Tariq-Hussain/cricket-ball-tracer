@@ -38,3 +38,8 @@ export function defaultProjectName(fileName: string | null, now: number): string
   // Photo-picker names are often just a media id, which says nothing to the user.
   return base && !/^\d+$/.test(base) ? base.slice(0, 60) : `Delivery, ${formatDate(now)}`;
 }
+
+/** Millisecond precision, for frame timestamps. */
+export function formatTimestamp(ms: number): string {
+  return `${(ms / 1000).toFixed(3)} s`;
+}

@@ -4,8 +4,7 @@ export type BallType = (typeof BALL_TYPES)[number];
 export const CAMERA_ANGLES = ['side', 'front', 'other'] as const;
 export type CameraAngle = (typeof CAMERA_ANGLES)[number];
 
-/** Phase 2+ will add processing states. */
-export type ProjectStatus = 'awaiting-detection';
+export type ProjectStatus = 'awaiting-detection' | 'frames-ready';
 
 export interface VideoMetadata {
   videoDuration: number | null; // seconds
@@ -49,5 +48,6 @@ export const ANGLE_LABELS: Record<CameraAngle, string> = {
 };
 
 export const STATUS_LABELS: Record<ProjectStatus, string> = {
-  'awaiting-detection': 'Awaiting ball detection',
+  'awaiting-detection': 'Awaiting frame extraction',
+  'frames-ready': 'Frames extracted, awaiting ball detection',
 };

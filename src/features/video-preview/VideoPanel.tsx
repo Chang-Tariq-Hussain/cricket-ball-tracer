@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useEvent, useEventListener } from 'expo';
 import { useFocusEffect } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import { AppText } from '@/components/AppText';
@@ -17,9 +17,12 @@ interface Props {
   width: number | null;
   height: number | null;
   duration: number | null;
+  onPosition?: (seconds: number) => void;
+  /** Jump here when the value changes. */
+  seekRequest?: { seconds: number } | null;
 }
 
-export function VideoPanel({ uri, width, height, duration }: Props) {
+export function VideoPanel({ uri, width, height, duration, onPosition, seekRequest }: Props) {
   const { colors } = useTheme();
   const window = useWindowDimensions();
   const [position, setPosition] = useState(0);
@@ -28,7 +31,17 @@ export function VideoPanel({ uri, width, height, duration }: Props) {
   });
   const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: player.playing });
   const { status } = useEvent(player, 'statusChange', { status: player.status });
-  useEventListener(player, 'timeUpdate', ({ currentTime }) => setPosition(currentTime));
+  const moveTo = (seconds: number) => {
+    setPosition(seconds);
+    onPosition?.(seconds);
+  };
+  useEventListener(player, 'timeUpdate', ({ currentTime }) => moveTo(currentTime));
+
+  useEffect(() => {
+    if (!seekRequest) return;
+    player.pause();
+    player.currentTime = seekRequest.seconds;
+  }, [player, seekRequest]);
 
   // Stop playback when another screen covers this one.
   useFocusEffect(
@@ -79,7 +92,7 @@ export function VideoPanel({ uri, width, height, duration }: Props) {
               duration={total}
               onSeek={(seconds) => {
                 player.currentTime = seconds;
-                setPosition(seconds);
+                moveTo(seconds);
               }}
             />
             <AppText variant="caption" tone="muted">

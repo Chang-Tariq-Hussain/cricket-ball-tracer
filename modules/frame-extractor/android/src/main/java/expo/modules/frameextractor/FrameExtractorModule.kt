@@ -48,8 +48,6 @@ class FrameExtractorModule : Module() {
     AsyncFunction("open") Coroutine { uri: String, targetsUs: List<Double>, directory: String, maxDimension: Int ->
       decode {
         val path = requireNotNull(Uri.parse(directory).path) { "Invalid folder" }
-        // Only one decoder at a time.
-        closeAll()
         val id = nextSessionId++
         sessions[id] = DecodeSession(
           context, Uri.parse(uri), targetsUs.map { it.toLong() }.toLongArray(), File(path), maxDimension

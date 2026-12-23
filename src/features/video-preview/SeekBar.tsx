@@ -12,9 +12,12 @@ interface Props {
   position: number;
   duration: number;
   onSeek: (seconds: number) => void;
+  label?: string;
+  /** Spoken value, when the bar does not measure seconds. */
+  describe?: (value: number) => string;
 }
 
-export function SeekBar({ position, duration, onSeek }: Props) {
+export function SeekBar({ position, duration, onSeek, label = 'Seek', describe }: Props) {
   const { colors } = useTheme();
   const [width, setWidth] = useState(0);
   const [dragging, setDragging] = useState<number | null>(null);
@@ -40,8 +43,8 @@ export function SeekBar({ position, duration, onSeek }: Props) {
       onResponderTerminate={() => setDragging(null)}
       accessible
       accessibilityRole="adjustable"
-      accessibilityLabel="Seek"
-      accessibilityValue={{ text: `${formatTime(shown)} of ${formatTime(duration)}` }}
+      accessibilityLabel={label}
+      accessibilityValue={{ text: describe ? describe(shown) : `${formatTime(shown)} of ${formatTime(duration)}` }}
       accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
       onAccessibilityAction={(event) => {
         const delta = event.nativeEvent.actionName === 'increment' ? STEP_SECONDS : -STEP_SECONDS;

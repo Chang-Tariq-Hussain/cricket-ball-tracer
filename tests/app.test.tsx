@@ -8,6 +8,7 @@ import { act, fireEvent, waitFor } from '@testing-library/react-native';
 import { Alert } from 'react-native';
 
 import RootLayout from '@/app/_layout';
+import Frames from '@/app/frames/[id]';
 import Home from '@/app/index';
 import Import from '@/app/import';
 import Prepare from '@/app/prepare';
@@ -21,6 +22,11 @@ let mockDb: ReturnType<typeof nodeDatabase>;
 let mockDisk: ReturnType<typeof import('./support/fakeFiles').fakeFiles>;
 let mockPlayerStatus: 'readyToPlay' | 'error';
 
+jest.mock('expo-file-system', () => jest.requireActual('./support/fakeFileSystem').fakeFileSystem());
+jest.mock('expo-keep-awake', () => ({ activateKeepAwakeAsync: async () => {}, deactivateKeepAwake: async () => {} }));
+jest.mock('@/services/video/nativeFrameExtractor', () => ({
+  nativeFrameExtractor: jest.requireActual('./support/fakeExtractor').fakeExtractor([0, 33333, 66667, 100000, 133333]).extractor,
+}));
 jest.mock('expo-sqlite', () => ({ openDatabaseAsync: async () => mockDb }));
 jest.mock('@/services/storage/expoProjectFiles', () => ({
   expoProjectFiles: new Proxy({}, { get: (_, key) => mockDisk.files[key as keyof typeof mockDisk.files] }),
@@ -59,6 +65,7 @@ const routes = {
   prepare: Prepare,
   'project/[id]': Project,
   settings: Settings,
+  'frames/[id]': Frames,
 };
 
 const picker = jest.mocked(ImagePicker.launchImageLibraryAsync);
@@ -124,7 +131,7 @@ test('import, preview, prepare, save, restart, reopen, delete', async () => {
   });
   await start();
   await press('Open outswinger');
-  expect(await screen.findByText('Awaiting ball detection')).toBeTruthy();
+  expect(await screen.findByText('Awaiting frame extraction')).toBeTruthy();
 
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   await press('Delete project');
@@ -133,6 +140,47 @@ test('import, preview, prepare, save, restart, reopen, delete', async () => {
   });
   expect(await screen.findByText('No projects yet')).toBeTruthy();
   expect([...mockDisk.paths]).toEqual([]);
+});
+
+test('extract frames, step through them, keep them over a restart, delete them', async () => {
+  pick({ mimeType: 'video/mp4', fileName: 'bouncer.mp4' });
+  await start();
+  await press('New Analysis');
+  await press('Choose from gallery');
+  await press('Preview video');
+  await press('Continue to Analysis');
+  await choose('Tennis ball');
+  await choose('Side view');
+  await press('Start Analysis');
+
+  await press('Explore frames');
+  expect(await screen.findByText('5 of 5')).toBeTruthy();
+  await press('Start extraction');
+  expect(await screen.findByText('1 of 5')).toBeTruthy();
+  expect(screen.getByText('0.000 s')).toBeTruthy();
+  await press('Next frame');
+  expect(screen.getByText('2 of 5')).toBeTruthy();
+  expect(screen.getByText('0.033 s')).toBeTruthy();
+  await press('Previous frame');
+  expect(screen.getByText('1 of 5')).toBeTruthy();
+  const status = async () => (await mockDb.getFirstAsync<{ status: string }>('SELECT status FROM projects', []))!.status;
+  expect(await status()).toBe('frames-ready');
+
+  await act(async () => {
+    await screen.unmount();
+  });
+  await start();
+  await press('Open bouncer');
+  await press('Explore frames');
+  expect(await screen.findByText('1 of 5')).toBeTruthy();
+
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  await press('Delete extracted frames');
+  await act(async () => {
+    alert.mock.calls[0]![2]!.find((b) => b.style === 'destructive')!.onPress!();
+  });
+  await waitFor(() => expect(screen.queryByText('1 of 5')).toBeNull());
+  expect(await status()).toBe('awaiting-detection');
 });
 
 test('an unsupported file shows a message and is discarded', async () => {

@@ -15,7 +15,7 @@ import { formatBytes, formatDate, formatDimensions, formatFrameRate, formatTime 
 
 export function ProjectDetailsScreen() {
   const { id, created } = useLocalSearchParams<{ id: string; created?: string }>();
-  const { projects } = useServices();
+  const { projects, jobs } = useServices();
   const { colors } = useTheme();
   // undefined = loading, null = not found
   const [project, setProject] = useState<Project | null | undefined>(undefined);
@@ -36,6 +36,7 @@ export function ProjectDetailsScreen() {
   const remove = async () => {
     setDeleting(true);
     try {
+      await jobs.cancel(project.id); // Stop writing frames before the folder goes.
       await projects.delete(project.id);
       router.dismissAll();
     } catch {
@@ -73,6 +74,12 @@ export function ProjectDetailsScreen() {
           <Button label="Play video" icon="play" variant="secondary" onPress={() => setShowVideo(true)} />
         </>
       )}
+
+      <Button
+        label="Explore frames"
+        icon="film-outline"
+        onPress={() => router.push({ pathname: '/frames/[id]', params: { id: project.id } })}
+      />
 
       <Card>
         <InfoRow label="Status" value={STATUS_LABELS[project.status]} />

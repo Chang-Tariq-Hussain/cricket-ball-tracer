@@ -143,10 +143,12 @@ class FrameExtractionTest {
   @Test fun scalesLargeVideosKeepingAspectRatio() {
     for (name in listOf("hd1080.mp4", "uhd4k.mp4")) {
       val uri = video(name)
-      val frame = extract(uri, longArrayOf(VideoSource.inspect(context, uri).timestampsUs[0]), max = 1280, folder = name)[0]
+      val frame = extract(uri, longArrayOf(VideoSource.inspect(context, uri).timestampsUs[0]), max = 1280, folder = "scaled-$name")[0]
       assertEquals(name, 1280 to 720, frame.width to frame.height)
     }
-    val red = bitmap(extract(video("uhd4k.mp4"), longArrayOf(0), max = 640, folder = "red")[0]).getPixel(320, 180)
+    val uri = video("uhd4k.mp4")
+    val first = longArrayOf(VideoSource.inspect(context, uri).timestampsUs[0])
+    val red = bitmap(extract(uri, first, max = 640, folder = "red")[0]).getPixel(320, 180)
     assertTrue(Color.red(red) > 200 && Color.green(red) < 50 && Color.blue(red) < 50)
   }
 

@@ -1,18 +1,28 @@
 import * as SQLite from 'expo-sqlite';
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { AppState } from 'react-native';
 
+import { expoFrameStorage } from '@/features/frames/expoFrameStorage';
+import { FrameExtractionService } from '@/features/frames/frameExtractionService';
+import type { FrameStorageService } from '@/features/frames/frameStorageService';
+import { ProcessingJobManager } from '@/features/frames/processingJobManager';
+import { VideoMetadataService } from '@/features/frames/videoMetadataService';
 import { ProjectRepository } from '@/features/projects/projectRepository';
 import { ProjectService } from '@/features/projects/projectService';
 import { SettingsRepository, type ThemePreference } from '@/features/settings/settingsRepository';
 import { migrate } from '@/services/database/database';
 import { expoProjectFiles } from '@/services/storage/expoProjectFiles';
 import type { ProjectFiles } from '@/services/storage/projectFiles';
+import { nativeFrameExtractor } from '@/services/video/nativeFrameExtractor';
 import { ErrorState, LoadingState } from '@/components/StateViews';
 import { ThemeProvider } from '@/theme/ThemeProvider';
 
 interface Services {
   projects: ProjectService;
   files: ProjectFiles;
+  extraction: FrameExtractionService;
+  frames: FrameStorageService;
+  jobs: ProcessingJobManager;
 }
 
 interface Ready extends Services {
@@ -28,7 +38,11 @@ async function start(): Promise<Ready> {
   const projects = new ProjectService(new ProjectRepository(db), expoProjectFiles);
   await projects.cleanUp().catch(() => undefined); // Housekeeping must never block the app.
   const settings = new SettingsRepository(db);
-  return { projects, files: expoProjectFiles, settings, theme: await settings.getTheme() };
+  const extraction = new FrameExtractionService(new VideoMetadataService(nativeFrameExtractor), nativeFrameExtractor);
+  const jobs = new ProcessingJobManager(extraction, expoFrameStorage, (id, complete) =>
+    projects.setStatus(id, complete ? 'frames-ready' : 'awaiting-detection'),
+  );
+  return { projects, files: expoProjectFiles, extraction, frames: expoFrameStorage, jobs, settings, theme: await settings.getTheme() };
 }
 
 /** Opens local storage, then provides services and the saved theme. */
@@ -40,6 +54,14 @@ export function AppServicesProvider({ children }: { children: ReactNode }) {
     start().then(setReady, () => setFailed(true));
   }, []);
   useEffect(load, [load]);
+
+  // Android may reclaim the decoder in the background, so pause cleanly first.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'background') ready?.jobs.pause();
+    });
+    return () => subscription.remove();
+  }, [ready]);
 
   if (!ready) {
     return (

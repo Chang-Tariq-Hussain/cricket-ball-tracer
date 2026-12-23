@@ -78,4 +78,4 @@ A conversion bug worth remembering: YOLOX sets BatchNorm `eps=1e-3` outside the 
 - No tracking between frames: each frame is judged alone, which is hard for a motion-blurred ball.
 - Detection stops when the app is in the background.
 - Android only.
-- Known test-runner issue, present since Phase 2: on some runs Jest passes every test but does not exit, because of the theme screen test. The cause is not known. Cloud builds have completed normally; locally, `npx jest --forceExit` works around it.
+- Known test-runner issue, present since Phase 2: run one file after another, the theme screen test can stop Jest from moving on or exiting. The cause is not known. `npm test` uses two workers and forced exit, which avoids it.

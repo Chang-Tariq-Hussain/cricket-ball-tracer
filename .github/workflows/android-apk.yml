@@ -50,10 +50,10 @@ jobs:
         with:
           api-level: 34
           arch: x86_64
-          script: cd android && ./gradlew :frame-extractor:testDebugUnitTest :frame-extractor:connectedDebugAndroidTest -PreactNativeArchitectures=x86_64
+          script: cd android && ./gradlew :frame-extractor:testDebugUnitTest :frame-extractor:connectedDebugAndroidTest :ball-detector:testDebugUnitTest :ball-detector:connectedDebugAndroidTest -PreactNativeArchitectures=x86_64
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: native-test-reports
-          path: modules/frame-extractor/android/build/reports
+          path: modules/*/android/build/reports
           if-no-files-found: ignore

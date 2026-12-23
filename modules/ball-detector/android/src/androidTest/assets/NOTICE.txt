@@ -1,0 +1,4 @@
+pipeline-test-coco.tflite: converted from YOLOX-Nano COCO weights (release 0.1.1rc0).
+pipeline-test.jpg: assets/dog.jpg from the same repository.
+Source: https://github.com/Megvii-BaseDetection/YOLOX, Apache License 2.0.
+Used only to test the inference code. It is not a cricket ball model and is not part of the app.

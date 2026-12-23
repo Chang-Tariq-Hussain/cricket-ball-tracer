@@ -98,6 +98,7 @@ beforeEach(() => {
   mockDisk = jest.requireActual('./support/fakeFiles').fakeFiles();
   mockPlayerStatus = 'readyToPlay';
   picker.mockReset();
+  jest.restoreAllMocks();
 });
 
 test('import, preview, prepare, save, restart, reopen, delete', async () => {

@@ -14,6 +14,7 @@ const { File, Directory, Paths } = jest.requireMock('expo-file-system');
 
 const video = { width: 1920, height: 1080 };
 let projects = 0;
+let clock = 0;
 const nextProject = () => `p-${++projects}`;
 
 const frames = (count: number): FrameRecord[] =>
@@ -35,7 +36,7 @@ const frames = (count: number): FrameRecord[] =>
 async function setup(classCount = 3) {
   const { fake, detector } = fakeDetector();
   fake.classCount = classCount;
-  const service = new BallDetectionService(detector);
+  const service = new BallDetectionService(detector, () => ++clock); // A real clock can repeat within a test.
   const source = new File(Paths.document, 'source.tflite');
   source.write('model');
   return { fake, service, source, jobs: new DetectionJobManager(service) };

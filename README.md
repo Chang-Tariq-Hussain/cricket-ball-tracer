@@ -1,6 +1,6 @@
 # Cricket Ball Tracer
 
-Offline-first Android app for importing cricket bowling videos. It covers import, preview, project management and frame extraction (Phase 2). It does **not** detect or track the ball, or estimate speed.
+Offline-first Android app for importing cricket bowling videos. It covers import, preview, project management, frame extraction, on-device ball detection and ball labelling (Phase 3). **No cricket ball model is included**: until you train and import one, the app cannot find balls by itself. It does not track the ball or estimate speed.
 
 ## Requirements
 
@@ -41,13 +41,14 @@ npm test
 
 ```
 src/app/         routes (one line each)
-src/features/    projects, video-import, video-preview, analysis-setup, frames, settings
-src/services/    database, storage, video (probe + future interfaces), AppServices
+src/features/    projects, video-import, video-preview, analysis-setup, frames, detection, settings
+src/services/    database, storage, video, detector (native contract), AppServices
 src/components/  shared UI
 src/theme/       design tokens and theme
 src/types/       project and trajectory types
 src/utils/       formatting, ids
-modules/         frame-extractor: the Kotlin decoder (local Expo module)
+modules/         Kotlin: frame-extractor (decoder), ball-detector (LiteRT)
+ml/              training, conversion, dataset and evaluation tools (Python)
 tests/           unit tests and screen-flow tests
 ```
 
@@ -57,15 +58,41 @@ Open a project, then **Explore frames**. Mark a start and end in the video (opti
 
 Frames are JPEGs in the project's folder. They are deleted with the project, or with **Delete extracted frames**.
 
+## Ball detection
+
+Open a project, extract frames (choose **Original** size for labelling), then **Detect and label the ball**.
+
+1. **Label.** Zoom in, **Draw a ball box**, or mark **No ball in this frame**. Labels are stored apart from model output.
+2. **Export training data** to a folder on the phone.
+3. **Train** with [`ml/train_colab.ipynb`](ml/train_colab.ipynb) on Google Colab's free GPU.
+4. **Import model file**, then detect one frame or all frames, and accept or reject what it finds.
+
+### Model format
+
+A `.tflite` file with float32 input `[1, S, S, 3]` (RGB, 0 to 255) and float32 output `[1, N, 5 + C]`, where C is 3 (tennis, red, white) or 1. Exact preprocessing is in [`ml/contract.py`](ml/contract.py). Other class counts are refused.
+
+### Dataset and tools
+
+```bash
+pip install -r ml/requirements.txt
+python ml/dataset.py validate EXPORT_FOLDER [MORE...]
+python ml/dataset.py prepare EXPORT_FOLDER [MORE...] --out datasets/cricket
+python ml/convert.py --yolox ../YOLOX --checkpoint best_ckpt.pth --out cricket-ball.tflite
+python ml/evaluate.py --model cricket-ball.tflite --data datasets/cricket --split test
+python -m pytest ml/tests
+```
+
+The annotation format is described at the top of [`ml/dataset.py`](ml/dataset.py).
+
 ## Native changes
 
-`modules/frame-extractor` is picked up by Expo autolinking; `app.json` needed no change. Anyone with an older installed build must install a new one, because this adds native code.
+Both folders in `modules/` are picked up by Expo autolinking. Anyone with an older installed build must install a new one, because this adds native code.
 
 ## Builds and native tests
 
-`.github/workflows/android-apk.yml` builds an arm64 release APK, and separately runs the decoder tests on an x86_64 emulator, for pushes to `main` and `phase-*` branches. Locally, with an Android SDK and a device:
+`.github/workflows/android-apk.yml` builds an arm64 release APK, and separately runs the native tests on an x86_64 emulator, for pushes to `main` and `phase-*` branches. Locally, with an Android SDK and a device:
 
 ```bash
 npx expo prebuild --platform android
-cd android && ./gradlew :frame-extractor:testDebugUnitTest :frame-extractor:connectedDebugAndroidTest
+cd android && ./gradlew :frame-extractor:testDebugUnitTest :frame-extractor:connectedDebugAndroidTest :ball-detector:testDebugUnitTest :ball-detector:connectedDebugAndroidTest
 ```

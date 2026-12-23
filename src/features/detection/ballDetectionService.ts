@@ -1,0 +1,110 @@
+import { Directory, File, Paths } from 'expo-file-system';
+
+import type { NativeBallDetector } from '@/services/detector/nativeBallDetector';
+import { readJson, writeJson } from '@/services/storage/json';
+import { BALL_CLASSES, type BallClass, type FrameResult, type Grid, type ModelInfo, type Size } from '@/types/detection';
+import type { FrameRecord } from '@/types/frames';
+
+/** Kept low so the confidence slider can be changed without running the model again. */
+export const MIN_STORED_SCORE = 0.05;
+
+export class DetectionError extends Error {}
+
+const folder = () => new Directory(Paths.document, 'models');
+
+/** The class list is decided by the model's output size; anything else is refused. */
+export function classesFor(classCount: number): readonly BallClass[] | null {
+  if (classCount === BALL_CLASSES.length) return BALL_CLASSES;
+  return classCount === 1 ? ['cricket-ball'] : null;
+}
+
+/** The video's size turned the same way up as its extracted frames. */
+export function orient(video: Size, frame: Size): Size {
+  return video.width > video.height === frame.width > frame.height ? video : { width: video.height, height: video.width };
+}
+
+/** Owns the one imported model and runs it on extracted frames. */
+export class BallDetectionService {
+  private loadedId: string | null = null;
+
+  constructor(
+    private readonly native: NativeBallDetector,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  async model(): Promise<ModelInfo | null> {
+    const info = await readJson<ModelInfo>(new File(folder(), 'model.json'));
+    return info && new File(folder(), `${info.id}.tflite`).exists ? info : null;
+  }
+
+  /** Copies the file in and checks it loads. The previous model is kept if it does not. */
+  async importModel(source: File, name: string): Promise<ModelInfo> {
+    folder().create({ intermediates: true, idempotent: true });
+    const id = `model-${this.now()}`;
+    const target = new File(folder(), `${id}.tflite`);
+    await source.copy(target);
+    try {
+      this.loadedId = null;
+      const loaded = await this.native.load(target.uri);
+      const classes = classesFor(loaded.classCount);
+      if (!classes) {
+        throw new DetectionError(
+          `This model detects ${loaded.classCount} kinds of object. It is not a cricket ball model (which has 1 or 3).`,
+        );
+      }
+      const previous = await this.model();
+      const info: ModelInfo = { id, name, classes, inputSize: loaded.inputSize, sizeBytes: target.size ?? 0 };
+      await writeJson(folder(), 'model.json', info);
+      if (previous) new File(folder(), `${previous.id}.tflite`).delete();
+      this.loadedId = id;
+      return info;
+    } catch (error) {
+      if (target.exists) target.delete();
+      throw error;
+    }
+  }
+
+  async removeModel(): Promise<void> {
+    await this.release();
+    if (folder().exists) folder().delete();
+  }
+
+  async load(): Promise<ModelInfo> {
+    const info = await this.model();
+    if (!info) throw new DetectionError('No ball detection model has been imported.');
+    if (this.loadedId !== info.id) {
+      this.loadedId = null;
+      await this.native.load(new File(folder(), `${info.id}.tflite`).uri);
+      this.loadedId = info.id;
+    }
+    return info;
+  }
+
+  async release(): Promise<void> {
+    this.loadedId = null;
+    await this.native.release().catch(() => undefined);
+  }
+
+  async detect(frame: FrameRecord, video: Size, grid: Grid): Promise<FrameResult> {
+    const model = await this.load();
+    if (!frame.localUri) throw new DetectionError('This frame has no image.');
+    const output = await this.native.detect(frame.localUri, MIN_STORED_SCORE, grid);
+    const original = orient(video, frame);
+    return {
+      frameIndex: frame.frameIndex,
+      timestampMs: frame.timestampMs,
+      status: 'ok',
+      error: null,
+      latencyMs: output.latencyMs,
+      detections: output.objects.map((o, n) => ({
+        id: `${model.id}-${frame.frameIndex}-${grid}-${n}`,
+        ballClass: model.classes[o.classIndex] ?? model.classes[0]!,
+        confidence: o.score,
+        box: { x: o.x, y: o.y, width: o.width, height: o.height },
+        centerX: (o.x + o.width / 2) * original.width,
+        centerY: (o.y + o.height / 2) * original.height,
+        timestampMs: frame.timestampMs,
+      })),
+    };
+  }
+}

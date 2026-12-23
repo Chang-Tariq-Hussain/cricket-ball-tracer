@@ -49,5 +49,5 @@ export const ANGLE_LABELS: Record<CameraAngle, string> = {
 
 export const STATUS_LABELS: Record<ProjectStatus, string> = {
   'awaiting-detection': 'Awaiting frame extraction',
-  'frames-ready': 'Frames extracted, awaiting ball detection',
+  'frames-ready': 'Frames extracted',
 };

@@ -1,0 +1,154 @@
+import type { Grid, Size } from '@/types/detection';
+import type { FrameRecord } from '@/types/frames';
+
+import type { BallDetectionService } from './ballDetectionService';
+import { detectionStorage } from './detectionStorage';
+
+/** Results are saved this often, so little is lost if the app is closed. */
+const BATCH_SIZE = 5;
+
+export interface DetectionJob {
+  projectId: string | null;
+  status: 'idle' | 'running' | 'pausing' | 'paused' | 'completed' | 'failed';
+  done: number;
+  failed: number;
+  total: number;
+  msPerFrame: number | null;
+  error: string | null;
+}
+
+const IDLE: DetectionJob = { projectId: null, status: 'idle', done: 0, failed: 0, total: 0, msPerFrame: null, error: null };
+
+export interface DetectionInput {
+  projectId: string;
+  frames: FrameRecord[];
+  video: Size;
+  grid: Grid;
+}
+
+/** Runs one batch at a time, holding one frame image in memory (natively) at once. */
+export class DetectionJobManager {
+  private snapshot: DetectionJob = IDLE;
+  private listeners = new Set<() => void>();
+  private task: Promise<void> | null = null;
+  private stopRequested = false;
+
+  constructor(private readonly service: BallDetectionService) {}
+
+  getSnapshot = (): DetectionJob => this.snapshot;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  get busy(): boolean {
+    return this.task !== null;
+  }
+
+  whenIdle(): Promise<void> {
+    return this.task ?? Promise.resolve();
+  }
+
+  /**
+   * Starts or continues: frames already detected with the same model and tiling
+   * are skipped, and failed ones are tried again.
+   */
+  run(input: DetectionInput): void {
+    if (this.task) return;
+    this.stopRequested = false;
+    this.update({ ...IDLE, projectId: input.projectId, status: 'running' });
+    this.task = this.process(input)
+      .catch((error: unknown) => {
+        this.update({ status: 'failed', error: error instanceof Error ? error.message : 'Detection failed.' });
+      })
+      .finally(() => {
+        this.task = null;
+      });
+  }
+
+  pause(): void {
+    if (this.snapshot.status === 'running') {
+      this.stopRequested = true;
+      this.update({ status: 'pausing' });
+    }
+  }
+
+  /** Stops and discards this project's model results. Labels are kept. */
+  async cancel(projectId: string): Promise<void> {
+    if (this.snapshot.projectId === projectId) {
+      this.pause();
+      await this.whenIdle();
+      this.update(IDLE);
+    }
+    await detectionStorage.removeResults(projectId);
+  }
+
+  /** Detects a single frame and saves the result with the current run. */
+  async detectOne(input: DetectionInput, frame: FrameRecord): Promise<void> {
+    if (this.task) return;
+    const work = (async () => {
+      await this.prepare(input);
+      await detectionStorage.append(input.projectId, [await this.service.detect(frame, input.video, input.grid)]);
+    })();
+    this.task = work.catch(() => undefined).finally(() => {
+      this.task = null;
+    });
+    await work;
+  }
+
+  private async prepare({ projectId, grid }: DetectionInput): Promise<void> {
+    const model = await this.service.load();
+    const run = await detectionStorage.run(projectId);
+    if (run?.modelId !== model.id || run.grid !== grid) {
+      await detectionStorage.startRun(projectId, { modelId: model.id, grid });
+    }
+  }
+
+  private async process(input: DetectionInput): Promise<void> {
+    await this.prepare(input);
+    const existing = await detectionStorage.results(input.projectId);
+    const usable = input.frames.filter((f) => f.localUri);
+    const todo = usable.filter((f) => existing.get(f.frameIndex)?.status !== 'ok');
+    let done = usable.length - todo.length;
+    let failed = 0;
+    let latency = 0;
+    let measured = 0;
+    this.update({ total: usable.length, done });
+
+    for (let start = 0; start < todo.length && !this.stopRequested; start += BATCH_SIZE) {
+      const results = [];
+      for (const frame of todo.slice(start, start + BATCH_SIZE)) {
+        if (this.stopRequested) break;
+        try {
+          const result = await this.service.detect(frame, input.video, input.grid);
+          latency += result.latencyMs;
+          measured++;
+          done++;
+          results.push(result);
+        } catch (error) {
+          failed++;
+          results.push({
+            frameIndex: frame.frameIndex,
+            timestampMs: frame.timestampMs,
+            status: 'failed' as const,
+            error: error instanceof Error ? error.message : 'Detection failed.',
+            latencyMs: 0,
+            detections: [],
+          });
+        }
+        this.update({ done, failed, msPerFrame: measured ? latency / measured : null });
+      }
+      if (results.length) await detectionStorage.append(input.projectId, results);
+    }
+
+    if (done + failed < usable.length) this.update({ status: 'paused' });
+    else if (failed) this.update({ status: 'failed', error: `${failed} frame(s) failed.` });
+    else this.update({ status: 'completed' });
+  }
+
+  private update(change: Partial<DetectionJob>): void {
+    this.snapshot = { ...this.snapshot, ...change };
+    this.listeners.forEach((listener) => listener());
+  }
+}

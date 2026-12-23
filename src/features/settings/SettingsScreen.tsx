@@ -53,8 +53,8 @@ export function SettingsScreen() {
         <AppText variant="heading">About</AppText>
         <InfoRow label="App version" value={Constants.expoConfig?.version ?? UNKNOWN} />
         <AppText tone="muted">
-          Cricket Ball Tracer keeps your bowling videos on this device. Nothing is uploaded. Ball detection, tracking and speed
-          estimates are planned for future updates.
+          Cricket Ball Tracer keeps your bowling videos on this device. Nothing is uploaded. Ball detection runs on your phone once you import a model. Tracking and speed estimates
+          are planned for future updates.
         </AppText>
       </Card>
     </Screen>

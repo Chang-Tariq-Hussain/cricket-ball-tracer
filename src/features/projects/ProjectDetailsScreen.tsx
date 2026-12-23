@@ -15,7 +15,7 @@ import { formatBytes, formatDate, formatDimensions, formatFrameRate, formatTime 
 
 export function ProjectDetailsScreen() {
   const { id, created } = useLocalSearchParams<{ id: string; created?: string }>();
-  const { projects, jobs } = useServices();
+  const { projects, jobs, detection } = useServices();
   const { colors } = useTheme();
   // undefined = loading, null = not found
   const [project, setProject] = useState<Project | null | undefined>(undefined);
@@ -36,7 +36,8 @@ export function ProjectDetailsScreen() {
   const remove = async () => {
     setDeleting(true);
     try {
-      await jobs.cancel(project.id); // Stop writing frames before the folder goes.
+      await detection.cancel(project.id); // Stop writing before the folder goes.
+      await jobs.cancel(project.id);
       await projects.delete(project.id);
       router.dismissAll();
     } catch {
@@ -59,7 +60,7 @@ export function ProjectDetailsScreen() {
             Project saved
           </AppText>
           <AppText tone="muted">
-            Automatic ball detection is coming in a future update. No analysis has been run on this video.
+            No analysis has been run yet. Extract frames, then detect or label the ball.
           </AppText>
         </Card>
       ) : null}
@@ -79,6 +80,13 @@ export function ProjectDetailsScreen() {
         label="Explore frames"
         icon="film-outline"
         onPress={() => router.push({ pathname: '/frames/[id]', params: { id: project.id } })}
+      />
+
+      <Button
+        label="Detect and label the ball"
+        icon="scan-outline"
+        variant="secondary"
+        onPress={() => router.push({ pathname: '/detect/[id]', params: { id: project.id } })}
       />
 
       <Card>

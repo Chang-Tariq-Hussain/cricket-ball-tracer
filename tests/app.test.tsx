@@ -3,11 +3,13 @@
  * (picker, video player, image manipulator, file system, expo-sqlite) are faked.
  */
 import * as ImagePicker from 'expo-image-picker';
+import { router } from 'expo-router';
 import { renderRouter, screen } from 'expo-router/testing-library';
 import { act, fireEvent, waitFor } from '@testing-library/react-native';
 import { Alert } from 'react-native';
 
 import RootLayout from '@/app/_layout';
+import Detect from '@/app/detect/[id]';
 import Frames from '@/app/frames/[id]';
 import Home from '@/app/index';
 import Import from '@/app/import';
@@ -26,6 +28,9 @@ jest.mock('expo-file-system', () => jest.requireActual('./support/fakeFileSystem
 jest.mock('expo-keep-awake', () => ({ activateKeepAwakeAsync: async () => {}, deactivateKeepAwake: async () => {} }));
 jest.mock('@/services/video/nativeFrameExtractor', () => ({
   nativeFrameExtractor: jest.requireActual('./support/fakeExtractor').fakeExtractor([0, 33333, 66667, 100000, 133333]).extractor,
+}));
+jest.mock('@/services/detector/nativeBallDetector', () => ({
+  nativeBallDetector: jest.requireActual('./support/fakeDetector').fakeDetector().detector,
 }));
 jest.mock('expo-sqlite', () => ({ openDatabaseAsync: async () => mockDb }));
 jest.mock('@/services/storage/expoProjectFiles', () => ({
@@ -66,6 +71,7 @@ const routes = {
   'project/[id]': Project,
   settings: Settings,
   'frames/[id]': Frames,
+  'detect/[id]': Detect,
 };
 
 const picker = jest.mocked(ImagePicker.launchImageLibraryAsync);
@@ -123,7 +129,7 @@ test('import, preview, prepare, save, restart, reopen, delete', async () => {
   await press('Start Analysis');
 
   expect(await screen.findByText('Project saved')).toBeTruthy();
-  expect(screen.getByText(/Automatic ball detection is coming/)).toBeTruthy();
+  expect(screen.getByText(/No analysis has been run yet/)).toBeTruthy();
   expect(screen.getByText('Hard cricket ball')).toBeTruthy();
 
   // Restart: unmount everything and start again on the same database and files.
@@ -182,6 +188,46 @@ test('extract frames, step through them, keep them over a restart, delete them',
   });
   await waitFor(() => expect(screen.queryByText('1 of 5')).toBeNull());
   expect(await status()).toBe('awaiting-detection');
+});
+
+test('label a frame by hand, import a model, detect and reject', async () => {
+  const { File, Paths } = jest.requireMock('expo-file-system');
+  pick({ mimeType: 'video/mp4', fileName: 'yorker.mp4' });
+  await start();
+  await press('New Analysis');
+  await press('Choose from gallery');
+  await press('Preview video');
+  await press('Continue to Analysis');
+  await choose('Tennis ball');
+  await choose('Side view');
+  await press('Start Analysis');
+  await press('Explore frames');
+  await press('Start extraction');
+  expect(await screen.findByText('1 of 5')).toBeTruthy();
+  await act(async () => router.back());
+
+  // Without a model, labelling still works.
+  await press('Detect and label the ball');
+  expect(await screen.findByText(/No cricket ball model yet/)).toBeTruthy();
+  await press('No ball in this frame');
+  expect(screen.getByText('You marked this frame as having no ball.')).toBeTruthy();
+
+  const model = new File(Paths.document, 'picked.tflite');
+  model.write('model');
+  File.picked = model;
+  await press('Import model file');
+  expect(await screen.findByText('Detect this frame')).toBeTruthy();
+  await press('Next frame');
+  expect(screen.getByText('Not run on this frame')).toBeTruthy();
+  await press('Detect all frames');
+  expect(await screen.findByText('5 of 5')).toBeTruthy();
+  expect(await screen.findByText('1 possible ball(s)')).toBeTruthy();
+  await press('Accept 1');
+  expect(screen.getByText('1 ball(s) labelled on this frame.')).toBeTruthy();
+  await press('Undo 1');
+  await press('Reject 1');
+  expect(screen.getByText(/Rejected/)).toBeTruthy();
+  expect(screen.getByText('This frame is not labelled.')).toBeTruthy();
 });
 
 test('an unsupported file shows a message and is discarded', async () => {

@@ -1,0 +1,392 @@
+import { File, Directory } from 'expo-file-system';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { Alert, StyleSheet, View } from 'react-native';
+
+import { AppText } from '@/components/AppText';
+import { Button } from '@/components/Button';
+import { Chips } from '@/components/Chips';
+import { Card, InfoRow, Screen } from '@/components/Layout';
+import { ErrorState, LoadingState } from '@/components/StateViews';
+import { clampPosition } from '@/features/frames/frameNavigationService';
+import { SeekBar } from '@/features/video-preview/SeekBar';
+import { useServices } from '@/services/AppServices';
+import { spacing } from '@/theme/tokens';
+import {
+  BALL_CLASSES,
+  BALL_CLASS_LABELS,
+  type FrameAnnotation,
+  type FrameResult,
+  type Grid,
+  type LabelClass,
+  type ModelInfo,
+  type Size,
+} from '@/types/detection';
+import type { FrameRecord } from '@/types/frames';
+import type { Project } from '@/types/project';
+import { formatBytes, formatTimestamp } from '@/utils/format';
+
+import { accept, addBox, emptyAnnotation, isLabelled, markNoBall, reject, removeBox, undo } from './annotations';
+import { detectionStorage } from './detectionStorage';
+import { exportDataset } from './exportDataset';
+import { FrameCanvas, type Overlay } from './FrameCanvas';
+
+const THRESHOLDS = [0.1, 0.2, 0.3, 0.5, 0.7].map((value) => ({ value, label: `${Math.round(value * 100)}%` }));
+const GRIDS: { value: Grid; label: string }[] = [
+  { value: 1, label: 'Off' },
+  { value: 2, label: '2 × 2 tiles' },
+  { value: 3, label: '3 × 3 tiles' },
+];
+const CLASS_OPTIONS = BALL_CLASSES.map((value) => ({ value, label: BALL_CLASS_LABELS[value] }));
+const percent = (value: number) => `${Math.round(value * 100)}%`;
+const message = (cause: unknown) => (cause instanceof Error && cause.message ? cause.message : 'Something went wrong.');
+
+interface Loaded {
+  project: Project;
+  frames: FrameRecord[];
+  video: Size;
+}
+
+export function DetectionScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const { projects, frames: storage, extraction, detector, detection, settings } = useServices();
+  const job = useSyncExternalStore(detection.subscribe, detection.getSnapshot);
+
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [model, setModel] = useState<ModelInfo | null>(null);
+  const [results, setResults] = useState(new Map<number, FrameResult>());
+  const [annotations, setAnnotations] = useState(new Map<number, FrameAnnotation>());
+  const [position, setPosition] = useState(0);
+  const [threshold, setThreshold] = useState(0.3);
+  const [grid, setGrid] = useState<Grid>(1);
+  const [ballClass, setBallClass] = useState<LabelClass>('red-ball');
+  const [drawing, setDrawing] = useState(false);
+  const [working, setWorking] = useState<'import' | 'frame' | 'export' | null>(null);
+
+  const mine = job.projectId === id ? job : null;
+  const running = mine?.status === 'running' || mine?.status === 'pausing';
+
+  useEffect(() => {
+    let current = true;
+    (async () => {
+      const project = await projects.find(id);
+      if (!project) throw new Error('This project no longer exists.');
+      const [state, video, info, savedThreshold, savedGrid, labels] = await Promise.all([
+        storage.load(id),
+        extraction.readVideo(project.sourceVideoUri),
+        detector.model(),
+        settings.getThreshold(),
+        settings.getGrid(),
+        detectionStorage.annotations(id),
+      ]);
+      if (!current) return;
+      setModel(info);
+      setThreshold(savedThreshold);
+      setGrid(savedGrid);
+      setAnnotations(labels);
+      setBallClass(project.ballType === 'tennis' ? 'tennis-ball' : 'red-ball');
+      setLoaded({ project, frames: (state?.frames ?? []).filter((f) => f.localUri), video });
+    })().catch((cause: unknown) => current && setError(message(cause)));
+    return () => {
+      current = false;
+    };
+  }, [id, projects, storage, extraction, detector, settings]);
+
+  const reload = useCallback(() => detectionStorage.results(id).then(setResults, () => undefined), [id]);
+  // Re-read saved results after each batch and whenever the job changes state.
+  const progressKey = mine ? `${mine.status}:${Math.floor((mine.done + mine.failed) / 5)}` : 'none';
+  useEffect(() => {
+    reload();
+  }, [reload, progressKey]);
+
+  useEffect(() => {
+    if (!running) return;
+    activateKeepAwakeAsync('detection').catch(() => undefined);
+    return () => {
+      deactivateKeepAwake('detection').catch(() => undefined);
+    };
+  }, [running]);
+
+  if (error) return <ErrorState title="Detection unavailable" message={error} />;
+  if (!loaded) return <LoadingState label="Opening frames…" />;
+  const { frames, video, project } = loaded;
+
+  if (frames.length === 0) {
+    return (
+      <Screen>
+        <AppText>Extract frames from this video first. For labelling, choose the “Original” size so the ball stays sharp.</AppText>
+        <Button label="Go to Frame Explorer" onPress={() => router.replace({ pathname: '/frames/[id]', params: { id } })} />
+      </Screen>
+    );
+  }
+
+  const index = clampPosition(position, frames.length);
+  const frame = frames[index]!;
+  const result = results.get(frame.frameIndex);
+  const annotation = annotations.get(frame.frameIndex) ?? emptyAnnotation(frame.frameIndex, frame.timestampMs);
+  const visible = (result?.detections ?? []).filter((d) => d.confidence >= threshold);
+  const labelledCount = [...annotations.values()].filter(isLabelled).length;
+  const go = (next: number) => setPosition(clampPosition(next, frames.length));
+  const nextWithBall = frames.findIndex(
+    (f, i) => i > index && results.get(f.frameIndex)?.detections.some((d) => d.confidence >= threshold),
+  );
+
+  const save = (next: FrameAnnotation) => {
+    setAnnotations((all) => new Map(all).set(next.frameIndex, next));
+    detectionStorage.saveAnnotation(id, next).catch((cause: unknown) => Alert.alert('Label not saved', message(cause)));
+  };
+
+  const attempt = async (kind: NonNullable<typeof working>, title: string, action: () => Promise<void>) => {
+    setWorking(kind);
+    try {
+      await action();
+    } catch (cause) {
+      Alert.alert(title, message(cause));
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const input = { projectId: id, frames, video, grid };
+
+  const importModel = () =>
+    attempt('import', 'Model not imported', async () => {
+      const picked = await File.pickFileAsync();
+      if (picked.canceled) return;
+      setModel(await detector.importModel(picked.result, picked.result.name));
+    });
+
+  const removeModel = () =>
+    attempt('import', 'Model not removed', async () => {
+      await detector.removeModel();
+      setModel(null);
+    });
+
+  const detectFrame = () =>
+    attempt('frame', 'Detection failed', async () => {
+      await detection.detectOne(input, frame);
+      await reload();
+    });
+
+  const exportLabels = () =>
+    attempt('export', 'Export failed', async () => {
+      const destination = await Directory.pickDirectoryAsync().catch(() => null);
+      if (!destination) return;
+      const all = await projects.list();
+      const summary = await exportDataset(all.map((p) => p.id), storage, destination, Date.now());
+      const missing = summary.missing ? ` ${summary.missing} skipped because their frames are no longer extracted.` : '';
+      Alert.alert('Export finished', `${summary.images} labelled frame(s) saved.${missing}`);
+    });
+
+  const overlays: Overlay[] = [
+    ...visible
+      .filter((d) => !annotation.rejected.includes(d.id) && !annotation.boxes.some((b) => b.detectionId === d.id))
+      .map((d) => ({ key: d.id, box: d.box, kind: 'model' as const, label: `${BALL_CLASS_LABELS[d.ballClass]} ${percent(d.confidence)}` })),
+    ...annotation.boxes.map((b, i) => ({ key: `label-${i}`, box: b.box, kind: 'label' as const, label: BALL_CLASS_LABELS[b.ballClass] })),
+  ];
+
+  const status = !result
+    ? 'Not run on this frame'
+    : result.status === 'failed'
+      ? `Failed: ${result.error}`
+      : visible.length
+        ? `${visible.length} possible ball(s)`
+        : `No ball found above ${percent(threshold)}`;
+
+  return (
+    <Screen>
+      <Card>
+        <AppText variant="heading">Model</AppText>
+        {model ? (
+          <>
+            <InfoRow label="File" value={model.name} />
+            <InfoRow label="Detects" value={model.classes.map((c) => BALL_CLASS_LABELS[c]).join(', ')} />
+            <InfoRow label="Input size" value={`${model.inputSize} × ${model.inputSize}`} />
+            <InfoRow label="File size" value={formatBytes(model.sizeBytes)} />
+          </>
+        ) : (
+          <AppText tone="muted">
+            No cricket ball model yet. You can label frames by hand now, export them, train a model, then import it here.
+          </AppText>
+        )}
+        <Button
+          label={model ? 'Replace model file' : 'Import model file'}
+          variant="secondary"
+          busy={working === 'import'}
+          disabled={detection.busy || working !== null}
+          onPress={importModel}
+        />
+        {model ? <Button label="Remove model" variant="secondary" disabled={detection.busy || working !== null} onPress={removeModel} /> : null}
+      </Card>
+
+      {model ? (
+        <Card>
+          <AppText variant="heading">All frames</AppText>
+          <Chips
+            label="Small-ball tiling (slower)"
+            options={GRIDS}
+            value={grid}
+            onChange={(next) => {
+              if (running) return;
+              setGrid(next);
+              settings.setGrid(next).catch(() => undefined);
+            }}
+          />
+          {mine && mine.status !== 'idle' ? (
+            <>
+              <InfoRow label="Detection" value={mine.status} />
+              <InfoRow label="Frames done" value={`${mine.done} of ${mine.total}`} />
+              {mine.failed ? <InfoRow label="Failed" value={String(mine.failed)} /> : null}
+              {mine.msPerFrame ? <InfoRow label="Time per frame on this phone" value={`${Math.round(mine.msPerFrame)} ms`} /> : null}
+              {mine.error ? <AppText tone="danger">{mine.error}</AppText> : null}
+            </>
+          ) : null}
+          {running ? (
+            <Button label="Pause detection" variant="secondary" onPress={() => detection.pause()} />
+          ) : (
+            <Button
+              label={mine?.status === 'paused' ? 'Resume detection' : mine?.status === 'failed' ? 'Retry failed frames' : 'Detect all frames'}
+              disabled={detection.busy || working !== null}
+              onPress={() => detection.run(input)}
+            />
+          )}
+          {results.size || running ? (
+            <Button
+              label="Cancel and clear results"
+              variant="danger"
+              disabled={working !== null}
+              onPress={() => detection.cancel(id).then(reload)}
+            />
+          ) : null}
+        </Card>
+      ) : null}
+
+      <Card>
+        <FrameCanvas
+          key={frame.frameId}
+          uri={frame.localUri!}
+          size={frame}
+          overlays={overlays}
+          onDraw={
+            drawing
+              ? (box) => {
+                  save(addBox(annotation, box, ballClass));
+                  setDrawing(false);
+                }
+              : undefined
+          }
+        />
+        <View style={styles.row}>
+          <View style={styles.flex}>
+            <Button label="Previous frame" variant="secondary" disabled={index === 0} onPress={() => go(index - 1)} />
+          </View>
+          <View style={styles.flex}>
+            <Button label="Next frame" variant="secondary" disabled={index === frames.length - 1} onPress={() => go(index + 1)} />
+          </View>
+        </View>
+        {frames.length > 1 ? (
+          <SeekBar
+            label="Frame timeline"
+            position={index}
+            duration={frames.length - 1}
+            onSeek={go}
+            describe={(value) => `Frame ${clampPosition(value, frames.length) + 1} of ${frames.length}`}
+          />
+        ) : null}
+        <InfoRow label="Frame" value={`${index + 1} of ${frames.length}`} />
+        <InfoRow label="Timestamp" value={formatTimestamp(frame.timestampMs)} />
+        {model ? (
+          <>
+            <Chips
+              label="Minimum confidence"
+              options={THRESHOLDS}
+              value={threshold}
+              onChange={(next) => {
+                setThreshold(next);
+                settings.setThreshold(next).catch(() => undefined);
+              }}
+            />
+            <AppText>{status}</AppText>
+            <Button
+              label="Detect this frame"
+              variant="secondary"
+              busy={working === 'frame'}
+              disabled={detection.busy || working !== null}
+              onPress={detectFrame}
+            />
+            {nextWithBall >= 0 ? <Button label="Next frame with a ball" variant="secondary" onPress={() => go(nextWithBall)} /> : null}
+          </>
+        ) : null}
+        {visible.map((d, n) => {
+          const decision = annotation.boxes.some((b) => b.detectionId === d.id)
+            ? 'Accepted'
+            : annotation.rejected.includes(d.id)
+              ? 'Rejected'
+              : null;
+          return (
+            <View key={d.id} style={styles.detection}>
+              <AppText>
+                {`${n + 1}. ${BALL_CLASS_LABELS[d.ballClass]} ${percent(d.confidence)} at x ${Math.round(d.centerX)}, y ${Math.round(d.centerY)}`}
+                {decision ? ` · ${decision}` : ''}
+              </AppText>
+              <View style={styles.row}>
+                {decision ? (
+                  <View style={styles.flex}>
+                    <Button label={`Undo ${n + 1}`} variant="secondary" onPress={() => save(undo(annotation, d.id))} />
+                  </View>
+                ) : (
+                  <>
+                    <View style={styles.flex}>
+                      <Button label={`Accept ${n + 1}`} variant="secondary" onPress={() => save(accept(annotation, d, ballClass))} />
+                    </View>
+                    <View style={styles.flex}>
+                      <Button label={`Reject ${n + 1}`} variant="secondary" onPress={() => save(reject(annotation, d.id))} />
+                    </View>
+                  </>
+                )}
+              </View>
+            </View>
+          );
+        })}
+      </Card>
+
+      <Card>
+        <AppText variant="heading">Your labels</AppText>
+        <AppText tone="muted">
+          {annotation.noBall
+            ? 'You marked this frame as having no ball.'
+            : annotation.boxes.length
+              ? `${annotation.boxes.length} ball(s) labelled on this frame.`
+              : 'This frame is not labelled.'}
+        </AppText>
+        <Chips label="Ball to label" options={CLASS_OPTIONS} value={ballClass} onChange={setBallClass} />
+        <Button label={drawing ? 'Stop drawing' : 'Draw a ball box'} onPress={() => setDrawing(!drawing)} />
+        {drawing ? <AppText tone="green">Zoom in first if needed, then drag across the ball from one corner to the other.</AppText> : null}
+        <Button label="No ball in this frame" variant="secondary" onPress={() => save(markNoBall(annotation))} />
+        {annotation.boxes.map((b, i) => (
+          <Button key={i} label={`Remove box ${i + 1}`} variant="secondary" onPress={() => save(removeBox(annotation, i))} />
+        ))}
+        {isLabelled(annotation) || annotation.rejected.length ? (
+          <Button label="Clear this frame’s labels" variant="secondary" onPress={() => save(emptyAnnotation(frame.frameIndex, frame.timestampMs))} />
+        ) : null}
+        <InfoRow label="Labelled frames in this video" value={String(labelledCount)} />
+        <Button
+          label="Export training data"
+          variant="secondary"
+          busy={working === 'export'}
+          disabled={working !== null}
+          onPress={exportLabels}
+        />
+        <AppText tone="muted">Exports labelled frames from all your videos ({project.projectName} included) to a folder you choose.</AppText>
+      </Card>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  row: { flexDirection: 'row', gap: spacing.sm },
+  flex: { flex: 1 },
+  detection: { gap: spacing.xs },
+});

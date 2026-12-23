@@ -28,18 +28,10 @@ export interface Trajectory {
   points: readonly TrajectoryPoint[];
 }
 
-/** Phase 3 will store these per frame, beside the frame records. */
 export interface BoundingBox {
   /** Normalised 0..1, top-left origin. */
   x: number;
   y: number;
   width: number;
   height: number;
-}
-
-export type DetectedObjectClass = 'cricket-ball';
-
-export interface FrameDetections {
-  frameId: string;
-  objects: { boundingBox: BoundingBox; confidence: number; objectClass: DetectedObjectClass }[];
 }

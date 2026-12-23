@@ -1,5 +1,6 @@
 import { Directory, File, Paths } from 'expo-file-system';
 
+import { writeJson } from '@/services/storage/json';
 import type { ExtractionJob } from '@/types/frames';
 
 import { mergeChunks, type FrameStorageService, type StoredChunk } from './frameStorageService';
@@ -15,15 +16,6 @@ const chunkFiles = (directory: Directory) =>
     .list()
     .filter((entry): entry is File => entry instanceof File && /^chunk-\d+\.json$/.test(entry.name))
     .sort((a, b) => a.name.localeCompare(b.name));
-
-/** Write then rename, so an interrupted write never leaves half a file in place. */
-async function writeJson(directory: Directory, name: string, value: unknown): Promise<void> {
-  const temporary = new File(directory, `${name}.tmp`);
-  if (temporary.exists) temporary.delete();
-  temporary.create();
-  temporary.write(JSON.stringify(value));
-  await temporary.move(new File(directory, name));
-}
 
 export const expoFrameStorage: FrameStorageService = {
   directoryUri: (projectId) => folder(projectId).uri,

@@ -2,6 +2,8 @@ import * as SQLite from 'expo-sqlite';
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 
+import { BallDetectionService } from '@/features/detection/ballDetectionService';
+import { DetectionJobManager } from '@/features/detection/detectionJobManager';
 import { expoFrameStorage } from '@/features/frames/expoFrameStorage';
 import { FrameExtractionService } from '@/features/frames/frameExtractionService';
 import type { FrameStorageService } from '@/features/frames/frameStorageService';
@@ -11,6 +13,7 @@ import { ProjectRepository } from '@/features/projects/projectRepository';
 import { ProjectService } from '@/features/projects/projectService';
 import { SettingsRepository, type ThemePreference } from '@/features/settings/settingsRepository';
 import { migrate } from '@/services/database/database';
+import { nativeBallDetector } from '@/services/detector/nativeBallDetector';
 import { expoProjectFiles } from '@/services/storage/expoProjectFiles';
 import type { ProjectFiles } from '@/services/storage/projectFiles';
 import { nativeFrameExtractor } from '@/services/video/nativeFrameExtractor';
@@ -23,10 +26,12 @@ interface Services {
   extraction: FrameExtractionService;
   frames: FrameStorageService;
   jobs: ProcessingJobManager;
+  detector: BallDetectionService;
+  detection: DetectionJobManager;
+  settings: SettingsRepository;
 }
 
 interface Ready extends Services {
-  settings: SettingsRepository;
   theme: ThemePreference;
 }
 
@@ -42,7 +47,9 @@ async function start(): Promise<Ready> {
   const jobs = new ProcessingJobManager(extraction, expoFrameStorage, (id, complete) =>
     projects.setStatus(id, complete ? 'frames-ready' : 'awaiting-detection'),
   );
-  return { projects, files: expoProjectFiles, extraction, frames: expoFrameStorage, jobs, settings, theme: await settings.getTheme() };
+  const detector = new BallDetectionService(nativeBallDetector);
+  const detection = new DetectionJobManager(detector);
+  return { detector, detection, projects, files: expoProjectFiles, extraction, frames: expoFrameStorage, jobs, settings, theme: await settings.getTheme() };
 }
 
 /** Opens local storage, then provides services and the saved theme. */
@@ -58,7 +65,11 @@ export function AppServicesProvider({ children }: { children: ReactNode }) {
   // Android may reclaim the decoder in the background, so pause cleanly first.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'background') ready?.jobs.pause();
+      if (state !== 'background' || !ready) return;
+      ready.jobs.pause();
+      ready.detection.pause();
+      // Free the model's memory while the app is out of sight.
+      ready.detection.whenIdle().then(() => ready.detector.release());
     });
     return () => subscription.remove();
   }, [ready]);

@@ -3,7 +3,7 @@ import { BallDetectionService, classesFor, orient } from '@/features/detection/b
 import { DetectionJobManager } from '@/features/detection/detectionJobManager';
 import { detectionStorage } from '@/features/detection/detectionStorage';
 import { exportDataset, labelText } from '@/features/detection/exportDataset';
-import { boxBetween, toImage } from '@/features/detection/geometry';
+import { boxBetween, moveBox, resizeBox, toImage } from '@/features/detection/geometry';
 import type { FrameStorageService } from '@/features/frames/frameStorageService';
 import type { FrameRecord } from '@/types/frames';
 
@@ -154,4 +154,13 @@ test('export writes images and labels for labelled frames only', async () => {
   expect(new Directory(root, 'images').list().map((f: { name: string }) => f.name).sort()).toEqual([`${id}__f0.jpg`, `${id}__f1.jpg`]);
   expect(await new File(root, 'labels', `${id}__f1.txt`).text()).toBe('2 0.250000 0.250000 0.500000 0.500000');
   expect(await new File(root, 'labels', `${id}__f0.txt`).text()).toBe('');
+});
+
+test('a box can be moved and resized without leaving the frame', () => {
+  const box = { x: 0.5, y: 0.5, width: 0.1, height: 0.1 };
+  expect(moveBox(box, 1, -1)).toEqual({ x: 0.9, y: 0, width: 0.1, height: 0.1 });
+  const wider = resizeBox(box, 0.1, 0, { width: 0.01, height: 0.01 });
+  expect(wider.x).toBeCloseTo(0.45);
+  expect(wider.width).toBeCloseTo(0.2);
+  expect(resizeBox(box, -1, -1, { width: 0.02, height: 0.02 })).toMatchObject({ width: 0.02, height: 0.02 });
 });

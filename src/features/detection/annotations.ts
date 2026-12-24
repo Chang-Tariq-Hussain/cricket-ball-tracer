@@ -33,6 +33,12 @@ export function undo(a: FrameAnnotation, detectionId: string): FrameAnnotation {
   };
 }
 
+/** Moves or recolours a confirmed box. */
+export const replaceBox = (a: FrameAnnotation, index: number, box: BoundingBox, ballClass: LabelClass): FrameAnnotation => ({
+  ...a,
+  boxes: a.boxes.map((b, i) => (i === index ? { ...b, box, ballClass } : b)),
+});
+
 export const removeBox = (a: FrameAnnotation, index: number): FrameAnnotation => ({
   ...a,
   boxes: a.boxes.filter((_, i) => i !== index),

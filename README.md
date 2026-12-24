@@ -62,7 +62,7 @@ Frames are JPEGs in the project's folder. They are deleted with the project, or 
 
 Open a project, extract frames (choose **Original** size for labelling), then **Detect and label the ball**.
 
-1. **Label.** Zoom in, **Draw a ball box**, or mark **No ball in this frame**. Labels are stored apart from model output.
+1. **Label.** Zoom in, **Draw a ball box**, drag it into place (or nudge and resize it), then **Confirm box**; or mark **No ball in this frame**. Labels are stored apart from model output.
 2. **Export training data** to a folder on the phone.
 3. **Train** with [`ml/train_colab.ipynb`](ml/train_colab.ipynb) on Google Colab's free GPU.
 4. **Import model file**, then detect one frame or all frames, and accept or reject what it finds.

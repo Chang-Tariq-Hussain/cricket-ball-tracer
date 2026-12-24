@@ -16,6 +16,7 @@ import { spacing } from '@/theme/tokens';
 import {
   BALL_CLASSES,
   BALL_CLASS_LABELS,
+  type BoundingBox,
   type FrameAnnotation,
   type FrameResult,
   type Grid,
@@ -27,10 +28,11 @@ import type { FrameRecord } from '@/types/frames';
 import type { Project } from '@/types/project';
 import { formatBytes, formatTimestamp } from '@/utils/format';
 
-import { accept, addBox, emptyAnnotation, isLabelled, markNoBall, reject, removeBox, undo } from './annotations';
+import { accept, addBox, emptyAnnotation, isLabelled, markNoBall, reject, removeBox, replaceBox, undo } from './annotations';
 import { detectionStorage } from './detectionStorage';
 import { exportDataset } from './exportDataset';
 import { FrameCanvas, type Overlay } from './FrameCanvas';
+import { moveBox, resizeBox } from './geometry';
 
 const THRESHOLDS = [0.1, 0.2, 0.3, 0.5, 0.7].map((value) => ({ value, label: `${Math.round(value * 100)}%` }));
 const GRIDS: { value: Grid; label: string }[] = [
@@ -38,7 +40,23 @@ const GRIDS: { value: Grid; label: string }[] = [
   { value: 2, label: '2 × 2 tiles' },
   { value: 3, label: '3 × 3 tiles' },
 ];
-const CLASS_OPTIONS = BALL_CLASSES.map((value) => ({ value, label: BALL_CLASS_LABELS[value] }));
+// Tape balls are labelled by the colour of the tape, so white and red come first.
+const CLASS_OPTIONS = (['white-ball', 'red-ball', 'tennis-ball'] as const).map((value) => ({
+  value,
+  label: BALL_CLASS_LABELS[value],
+}));
+const NUDGES = [
+  { label: 'Left', dx: -1, dy: 0 },
+  { label: 'Up', dx: 0, dy: -1 },
+  { label: 'Down', dx: 0, dy: 1 },
+  { label: 'Right', dx: 1, dy: 0 },
+];
+const SIZES = [
+  { label: 'Narrower', dw: -2, dh: 0 },
+  { label: 'Wider', dw: 2, dh: 0 },
+  { label: 'Shorter', dw: 0, dh: -2 },
+  { label: 'Taller', dw: 0, dh: 2 },
+];
 const percent = (value: number) => `${Math.round(value * 100)}%`;
 const message = (cause: unknown) => (cause instanceof Error && cause.message ? cause.message : 'Something went wrong.');
 
@@ -61,8 +79,10 @@ export function DetectionScreen() {
   const [position, setPosition] = useState(0);
   const [threshold, setThreshold] = useState(0.3);
   const [grid, setGrid] = useState<Grid>(1);
-  const [ballClass, setBallClass] = useState<LabelClass>('red-ball');
+  const [ballClass, setBallClass] = useState<LabelClass>('white-ball');
   const [drawing, setDrawing] = useState(false);
+  /** A box being placed; it is saved only when confirmed. */
+  const [draft, setDraft] = useState<{ box: BoundingBox; replaces: number | null } | null>(null);
   const [working, setWorking] = useState<'import' | 'frame' | 'export' | null>(null);
 
   const mine = job.projectId === id ? job : null;
@@ -86,7 +106,9 @@ export function DetectionScreen() {
       setThreshold(savedThreshold);
       setGrid(savedGrid);
       setAnnotations(labels);
-      setBallClass(project.ballType === 'tennis' ? 'tennis-ball' : 'red-ball');
+      // Carry on with the colour last used in this video.
+      const used = [...labels.values()].flatMap((a) => a.boxes).pop()?.ballClass;
+      setBallClass(used ?? (project.ballType === 'hard' ? 'red-ball' : 'white-ball'));
       setLoaded({ project, frames: (state?.frames ?? []).filter((f) => f.localUri), video });
     })().catch((cause: unknown) => current && setError(message(cause)));
     return () => {
@@ -180,11 +202,32 @@ export function DetectionScreen() {
       Alert.alert('Export finished', `${summary.images} labelled frame(s) saved.${missing}`);
     });
 
+  const editing = draft !== null;
+  const move = (dx: number, dy: number) =>
+    draft && setDraft({ ...draft, box: moveBox(draft.box, dx / frame.width, dy / frame.height) });
+  const resize = (dw: number, dh: number) =>
+    draft &&
+    setDraft({
+      ...draft,
+      box: resizeBox(draft.box, dw / frame.width, dh / frame.height, { width: 2 / frame.width, height: 2 / frame.height }),
+    });
+  const confirm = () => {
+    if (!draft) return;
+    save(
+      draft.replaces === null
+        ? addBox(annotation, draft.box, ballClass)
+        : replaceBox(annotation, draft.replaces, draft.box, ballClass),
+    );
+    setDraft(null);
+  };
+
   const overlays: Overlay[] = [
     ...visible
       .filter((d) => !annotation.rejected.includes(d.id) && !annotation.boxes.some((b) => b.detectionId === d.id))
       .map((d) => ({ key: d.id, box: d.box, kind: 'model' as const, label: `${BALL_CLASS_LABELS[d.ballClass]} ${percent(d.confidence)}` })),
-    ...annotation.boxes.map((b, i) => ({ key: `label-${i}`, box: b.box, kind: 'label' as const, label: BALL_CLASS_LABELS[b.ballClass] })),
+    ...annotation.boxes
+      .map((b, i) => ({ key: `label-${i}`, box: b.box, kind: 'label' as const, label: BALL_CLASS_LABELS[b.ballClass] }))
+      .filter((_, i) => i !== draft?.replaces),
   ];
 
   const status = !result
@@ -265,28 +308,58 @@ export function DetectionScreen() {
 
       <Card>
         <FrameCanvas
-          key={frame.frameId}
           uri={frame.localUri!}
           size={frame}
           overlays={overlays}
+          draft={draft?.box}
+          onMove={(box) => setDraft((d) => d && { ...d, box })}
           onDraw={
             drawing
               ? (box) => {
-                  save(addBox(annotation, box, ballClass));
+                  setDraft({ box, replaces: null });
                   setDrawing(false);
                 }
               : undefined
           }
         />
+        <Chips label="Ball colour (tape ball: white or red)" options={CLASS_OPTIONS} value={ballClass} onChange={setBallClass} />
+        {draft ? (
+          <>
+            <AppText tone="green">Drag anywhere on the picture to move the yellow box. Confirm when it fits the ball.</AppText>
+            <View style={styles.row}>
+              {NUDGES.map((n) => (
+                <View key={n.label} style={styles.flex}>
+                  <Button label={n.label} variant="secondary" onPress={() => move(n.dx, n.dy)} />
+                </View>
+              ))}
+            </View>
+            {[SIZES.slice(0, 2), SIZES.slice(2)].map((pair) => (
+              <View key={pair[0]!.label} style={styles.row}>
+                {pair.map((change) => (
+                  <View key={change.label} style={styles.flex}>
+                    <Button label={change.label} variant="secondary" onPress={() => resize(change.dw, change.dh)} />
+                  </View>
+                ))}
+              </View>
+            ))}
+            <Button label="Confirm box" onPress={confirm} />
+            <Button label="Discard box" variant="secondary" onPress={() => setDraft(null)} />
+          </>
+        ) : (
+          <>
+            <Button label={drawing ? 'Stop drawing' : 'Draw a ball box'} onPress={() => setDrawing(!drawing)} />
+            {drawing ? <AppText tone="green">Drag across the ball. You can move and resize the box before confirming.</AppText> : null}
+          </>
+        )}
         <View style={styles.row}>
           <View style={styles.flex}>
-            <Button label="Previous frame" variant="secondary" disabled={index === 0} onPress={() => go(index - 1)} />
+            <Button label="Previous frame" variant="secondary" disabled={editing || index === 0} onPress={() => go(index - 1)} />
           </View>
           <View style={styles.flex}>
-            <Button label="Next frame" variant="secondary" disabled={index === frames.length - 1} onPress={() => go(index + 1)} />
+            <Button label="Next frame" variant="secondary" disabled={editing || index === frames.length - 1} onPress={() => go(index + 1)} />
           </View>
         </View>
-        {frames.length > 1 ? (
+        {frames.length > 1 && !editing ? (
           <SeekBar
             label="Frame timeline"
             position={index}
@@ -316,10 +389,10 @@ export function DetectionScreen() {
               disabled={detection.busy || working !== null}
               onPress={detectFrame}
             />
-            {nextWithBall >= 0 ? <Button label="Next frame with a ball" variant="secondary" onPress={() => go(nextWithBall)} /> : null}
+            {nextWithBall >= 0 && !editing ? <Button label="Next frame with a ball" variant="secondary" onPress={() => go(nextWithBall)} /> : null}
           </>
         ) : null}
-        {visible.map((d, n) => {
+        {(editing ? [] : visible).map((d, n) => {
           const decision = annotation.boxes.some((b) => b.detectionId === d.id)
             ? 'Accepted'
             : annotation.rejected.includes(d.id)
@@ -361,16 +434,32 @@ export function DetectionScreen() {
               ? `${annotation.boxes.length} ball(s) labelled on this frame.`
               : 'This frame is not labelled.'}
         </AppText>
-        <Chips label="Ball to label" options={CLASS_OPTIONS} value={ballClass} onChange={setBallClass} />
-        <Button label={drawing ? 'Stop drawing' : 'Draw a ball box'} onPress={() => setDrawing(!drawing)} />
-        {drawing ? <AppText tone="green">Zoom in first if needed, then drag across the ball from one corner to the other.</AppText> : null}
-        <Button label="No ball in this frame" variant="secondary" onPress={() => save(markNoBall(annotation))} />
-        {annotation.boxes.map((b, i) => (
-          <Button key={i} label={`Remove box ${i + 1}`} variant="secondary" onPress={() => save(removeBox(annotation, i))} />
-        ))}
-        {isLabelled(annotation) || annotation.rejected.length ? (
-          <Button label="Clear this frame’s labels" variant="secondary" onPress={() => save(emptyAnnotation(frame.frameIndex, frame.timestampMs))} />
-        ) : null}
+        {editing ? null : (
+          <>
+            <Button label="No ball in this frame" variant="secondary" onPress={() => save(markNoBall(annotation))} />
+            {annotation.boxes.map((b, i) => (
+              <View key={i} style={styles.row}>
+                <View style={styles.flex}>
+                  <Button
+                    label={`Adjust box ${i + 1}`}
+                    variant="secondary"
+                    onPress={() => {
+                      setDrawing(false);
+                      setBallClass(b.ballClass);
+                      setDraft({ box: b.box, replaces: i });
+                    }}
+                  />
+                </View>
+                <View style={styles.flex}>
+                  <Button label={`Remove box ${i + 1}`} variant="secondary" onPress={() => save(removeBox(annotation, i))} />
+                </View>
+              </View>
+            ))}
+            {isLabelled(annotation) || annotation.rejected.length ? (
+              <Button label="Clear this frame’s labels" variant="secondary" onPress={() => save(emptyAnnotation(frame.frameIndex, frame.timestampMs))} />
+            ) : null}
+          </>
+        )}
         <InfoRow label="Labelled frames in this video" value={String(labelledCount)} />
         <Button
           label="Export training data"

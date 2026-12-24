@@ -209,6 +209,29 @@ test('label a frame by hand, import a model, detect and reject', async () => {
   // Without a model, labelling still works.
   await press('Detect and label the ball');
   expect(await screen.findByText(/No cricket ball model yet/)).toBeTruthy();
+  // Draw a box, drag it into place, then confirm it.
+  await press('Draw a ball box');
+  const canvas = screen.getByTestId('frame-canvas');
+  const touch = (name: string, x: number, y: number) =>
+    fireEvent(canvas, name, { nativeEvent: { locationX: x, locationY: y, pageX: x, pageY: y } });
+  await fireEvent(canvas, 'layout', { nativeEvent: { layout: { width: 400, height: 225 } } });
+  await touch('responderGrant', 100, 90);
+  await touch('responderMove', 140, 130);
+  await touch('responderRelease', 140, 130);
+  expect(screen.getByTestId('box-draft')).toBeTruthy();
+  expect(screen.queryByText('1 ball(s) labelled on this frame.')).toBeNull(); // Not saved yet.
+  const left = () => screen.getByTestId('box-draft').props.style.left as number;
+  const before = left();
+  await touch('responderGrant', 200, 100);
+  await touch('responderMove', 230, 100);
+  await touch('responderRelease', 230, 100);
+  expect(left() - before).toBeCloseTo(30);
+  await press('Confirm box');
+  expect(screen.getByText('1 ball(s) labelled on this frame.')).toBeTruthy();
+  await press('Adjust box 1');
+  await press('Discard box');
+  await press('Remove box 1');
+
   await press('No ball in this frame');
   expect(screen.getByText('You marked this frame as having no ball.')).toBeTruthy();
 

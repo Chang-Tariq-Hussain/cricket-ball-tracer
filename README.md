@@ -82,6 +82,8 @@ python ml/evaluate.py --model cricket-ball.tflite --data datasets/cricket --spli
 python -m pytest ml/tests
 ```
 
+To train from the public Kaggle ball dataset instead, open [`ml/train_kaggle_colab.ipynb`](ml/train_kaggle_colab.ipynb). It produces a one-class "cricket ball" model. See the notebook about that dataset's image rights.
+
 The annotation format is described at the top of [`ml/dataset.py`](ml/dataset.py).
 
 ## Native changes

@@ -17,7 +17,10 @@ from pathlib import Path
 
 from PIL import Image
 
-from contract import CLASSES
+from contract import CLASSES, COLOUR_CLASSES
+
+# Written by import_yolo.py: labels in such a folder say "ball" without a colour.
+ONE_CLASS_MARKER = "one-class.txt"
 
 SPLITS = ("train", "val", "test")
 
@@ -36,13 +39,14 @@ def read_labels(path: Path):
         except (ValueError, IndexError):
             errors.append(f"{where}: expected 'class cx cy w h'")
             continue
-        if not 0 <= label < len(CLASSES):
+        known = len(COLOUR_CLASSES) if len(CLASSES) == 1 else len(CLASSES)
+        if not 0 <= label < known:
             errors.append(f"{where}: unknown class {label}")
         elif not (w > 0 and h > 0 and cx - w / 2 >= -1e-6 and cy - h / 2 >= -1e-6
                   and cx + w / 2 <= 1 + 1e-6 and cy + h / 2 <= 1 + 1e-6):
             errors.append(f"{where}: box is empty or outside the image")
         else:
-            boxes.append((label, cx, cy, w, h))
+            boxes.append((0 if len(CLASSES) == 1 else label, cx, cy, w, h))
     if len(set(boxes)) != len(boxes):
         errors.append(f"{path.name}: duplicate boxes")
     return boxes, errors
@@ -52,6 +56,9 @@ def find_samples(exports):
     """Returns ([(video, image, label, boxes)], errors)."""
     samples, errors, seen = [], [], set()
     for root in map(Path, exports):
+        if len(CLASSES) > 1 and (root / ONE_CLASS_MARKER).exists():
+            errors.append(f"{root}: its labels have no ball colour. Set CRICKET_CLASSES=1.")
+            continue
         images = {p.stem: p for p in (root / "images").glob("*.jpg")}
         labels = {p.stem: p for p in (root / "labels").glob("*.txt")}
         errors += [f"{root}: image without label: {s}" for s in sorted(images.keys() - labels.keys())]
@@ -96,7 +103,8 @@ def prepare(samples, out: Path, seed=0):
         images.mkdir(parents=True, exist_ok=True)
         labels.mkdir(parents=True, exist_ok=True)
         shutil.copy(image, images / image.name)
-        shutil.copy(label, labels / label.name)
+        (labels / label.name).write_text("".join(
+            f"{cls} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}\n" for cls, cx, cy, w, h in boxes))
         with Image.open(image) as opened:
             width, height = opened.size
         image_id = len(coco[split]["images"]) + 1

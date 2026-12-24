@@ -14,6 +14,7 @@ class Exp(BaseExp):
     def __init__(self):
         super().__init__()
         self.exp_name = "cricket_nano"
+        self.output_dir = os.environ.get("CRICKET_OUTPUT", self.output_dir)
         self.depth, self.width = 0.33, 0.25
         self.num_classes = len(CLASSES)
         self.data_dir = os.environ.get("CRICKET_DATA", "datasets/cricket")

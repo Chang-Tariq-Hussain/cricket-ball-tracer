@@ -4,11 +4,15 @@ Input:  float32 [1, S, S, 3], RGB 0..255, image scaled to fit and placed top-lef
         remaining area filled with 114.
 Output: float32 [1, N, 5 + C]: cx, cy, w, h in input pixels, objectness, class scores.
 """
+import os
+
 import cv2
 import numpy as np
 from PIL import Image
 
-CLASSES = ("tennis-ball", "red-ball", "white-ball")
+COLOUR_CLASSES = ("tennis-ball", "red-ball", "white-ball")
+# CRICKET_CLASSES=1 trains a single "ball" class, for datasets that do not say what colour it is.
+CLASSES = ("cricket-ball",) if os.environ.get("CRICKET_CLASSES") == "1" else COLOUR_CLASSES
 PAD = 114.0
 
 

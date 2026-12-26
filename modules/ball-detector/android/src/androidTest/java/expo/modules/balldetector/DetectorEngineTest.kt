@@ -43,6 +43,19 @@ class DetectorEngineTest {
     }
   }
 
+  @Test fun findsAPersonAndMeasuresNoMovementBetweenIdenticalFrames() {
+    SceneAnalyzer(instrumentation.targetContext.assets).use { analyzer ->
+      val image = asset("person.jpg")
+      val scene = analyzer.analyze(image, image, listOf(listOf(0.1, 0.1, 0.1, 0.1)))
+      assertTrue("nobody found", scene.people.isNotEmpty())
+      val person = scene.people.maxByOrNull { it.score }!!
+      // Nose above the hips: the y and x order of the output is read correctly.
+      assertTrue("pose is upside down: ${person.keypoints}", person.keypoints[1] < person.keypoints[11 * 3 + 1])
+      assertEquals(0.0, scene.shiftX, 1e-9)
+      assertEquals(0.0, scene.motion.single(), 1e-9)
+    }
+  }
+
   private fun expect(result: ImageResult, classIndex: Int, left: Float, top: Float, right: Float, bottom: Float) {
     val found = result.detections.filter { it.classIndex == classIndex }
     assertTrue(

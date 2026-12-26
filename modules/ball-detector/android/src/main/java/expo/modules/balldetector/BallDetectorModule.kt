@@ -16,6 +16,12 @@ class BallDetectorModule : Module() {
   @OptIn(ExperimentalCoroutinesApi::class)
   private val inference = Dispatchers.Default.limitedParallelism(1)
   private var engine: DetectorEngine? = null
+  private var scene: SceneAnalyzer? = null
+
+  private fun closeScene() {
+    scene?.close()
+    scene = null
+  }
 
   private suspend fun <T> infer(block: () -> T): T = withContext(inference) {
     try {
@@ -66,14 +72,37 @@ class BallDetectorModule : Module() {
       }
     }
 
+    AsyncFunction("analyze") Coroutine { imageUri: String, previousUri: String?, boxes: List<List<Double>> ->
+      infer {
+        val assets = requireNotNull(appContext.reactContext) { "No context" }.assets
+        val analyzer = scene ?: SceneAnalyzer(assets).also { scene = it }
+        val started = SystemClock.elapsedRealtimeNanos()
+        val result = analyzer.analyze(file(imageUri), previousUri?.let { file(it) }, boxes)
+        mapOf(
+          "latencyMs" to (SystemClock.elapsedRealtimeNanos() - started) / 1e6,
+          "people" to result.people.map { person ->
+            mapOf(
+              "score" to person.score.toDouble(),
+              "box" to person.box.map { it.toDouble() },
+              "keypoints" to person.keypoints.map { it.toDouble() }
+            )
+          },
+          "shift" to listOf(result.shiftX, result.shiftY),
+          "motion" to result.motion
+        )
+      }
+    }
+
     AsyncFunction("release") Coroutine { ->
       infer {
         engine?.close()
         engine = null
+        closeScene()
       }
     }
 
     OnDestroy {
+      closeScene()
       engine?.close()
       engine = null
     }

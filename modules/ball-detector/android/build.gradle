@@ -6,7 +6,34 @@ plugins {
 group = 'com.cricketballtracer'
 version = '1.0.0'
 
+// Downloaded at build time (Apache 2.0, about 9 MB) rather than kept in git.
+def poseAssets = new File(buildDir, 'pose-assets')
+def poseTestAssets = new File(buildDir, 'pose-test-assets')
+
+def fetch = { String address, File target, long minimum ->
+  if (target.length() >= minimum) return
+  target.parentFile.mkdirs()
+  new URL(address).withInputStream { input -> target.withOutputStream { it << input } }
+  if (target.length() < minimum) {
+    target.delete()
+    throw new GradleException("Download of ${address} was incomplete.")
+  }
+}
+
+tasks.register('downloadPoseModel') {
+  doLast {
+    fetch('https://tfhub.dev/google/lite-model/movenet/multipose/lightning/tflite/float16/1?lite-format=tflite',
+      new File(poseAssets, 'movenet_multipose.tflite'), 5_000_000L)
+    fetch('https://storage.googleapis.com/mediapipe-assets/pose.jpg', new File(poseTestAssets, 'person.jpg'), 10_000L)
+  }
+}
+preBuild.dependsOn 'downloadPoseModel'
+
 android {
+  sourceSets {
+    main.assets.srcDirs += poseAssets
+    androidTest.assets.srcDirs += poseTestAssets
+  }
   namespace "expo.modules.balldetector"
   defaultConfig {
     versionCode 1

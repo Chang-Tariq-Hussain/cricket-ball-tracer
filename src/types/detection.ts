@@ -30,6 +30,22 @@ export interface Detection {
   centerX: number;
   centerY: number;
   timestampMs: number;
+  /** 0..1: how much these pixels changed since the previous frame; absent if not measured. */
+  motion?: number;
+}
+
+/** One body point, 0..1 of the frame. */
+export interface Keypoint {
+  x: number;
+  y: number;
+  score: number;
+}
+
+export interface Person {
+  score: number;
+  box: BoundingBox;
+  /** The 17 COCO points, in order: nose, eyes, ears, shoulders, elbows, wrists, hips, knees, ankles. */
+  keypoints: Keypoint[];
 }
 
 /** What the model said about one frame. Never edited by the user. */
@@ -40,6 +56,12 @@ export interface FrameResult {
   error: string | null;
   latencyMs: number;
   detections: Detection[];
+  people?: Person[];
+  /** How far the whole picture moved since the previous frame, 0..1 of width and height. */
+  shift?: { x: number; y: number };
+  sceneMs?: number;
+  /** Why pose and motion are missing for this frame, if they are. */
+  sceneError?: string;
 }
 
 /** What the user said about one frame. Stored apart from model output. */

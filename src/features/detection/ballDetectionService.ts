@@ -85,12 +85,12 @@ export class BallDetectionService {
     await this.native.release().catch(() => undefined);
   }
 
-  async detect(frame: FrameRecord, video: Size, grid: Grid): Promise<FrameResult> {
+  async detect(frame: FrameRecord, video: Size, grid: Grid, previous?: FrameRecord): Promise<FrameResult> {
     const model = await this.load();
     if (!frame.localUri) throw new DetectionError('This frame has no image.');
     const output = await this.native.detect(frame.localUri, MIN_STORED_SCORE, grid);
     const original = orient(video, frame);
-    return {
+    const result: FrameResult = {
       frameIndex: frame.frameIndex,
       timestampMs: frame.timestampMs,
       status: 'ok',
@@ -106,5 +106,34 @@ export class BallDetectionService {
         timestampMs: frame.timestampMs,
       })),
     };
+    await this.addScene(result, frame.localUri, previous?.localUri ?? null);
+    return result;
+  }
+
+  /** Body pose and movement help tracking, but detection still counts if they fail. */
+  private async addScene(result: FrameResult, uri: string, previousUri: string | null): Promise<void> {
+    try {
+      const scene = await this.native.analyze(
+        uri,
+        previousUri,
+        result.detections.map(({ box }) => [box.x, box.y, box.width, box.height]),
+      );
+      result.people = scene.people.map((p) => ({
+        score: p.score,
+        box: { x: p.box[0]!, y: p.box[1]!, width: p.box[2]!, height: p.box[3]! },
+        keypoints: Array.from({ length: p.keypoints.length / 3 }, (_, i) => ({
+          x: p.keypoints[i * 3]!,
+          y: p.keypoints[i * 3 + 1]!,
+          score: p.keypoints[i * 3 + 2]!,
+        })),
+      }));
+      result.shift = { x: scene.shift[0]!, y: scene.shift[1]! };
+      result.sceneMs = scene.latencyMs;
+      result.detections.forEach((d, i) => {
+        if ((scene.motion[i] ?? -1) >= 0) d.motion = scene.motion[i];
+      });
+    } catch (error) {
+      result.sceneError = error instanceof Error ? error.message : 'Pose analysis failed.';
+    }
   }
 }

@@ -1,6 +1,6 @@
 # Cricket Ball Tracer
 
-Offline-first Android app for importing cricket bowling videos. It covers import, preview, project management, frame extraction, on-device ball detection and ball labelling (Phase 3). **No cricket ball model is included**: until you train and import one, the app cannot find balls by itself. It does not track the ball or estimate speed.
+Offline-first Android app for importing cricket bowling videos. It covers import, preview, project management, frame extraction, on-device ball detection and ball labelling (Phase 3). **No cricket ball model is included**: until you train and import one, the app cannot find balls by itself. It follows the ball across frames but does not estimate speed.
 
 ## Requirements
 
@@ -66,6 +66,10 @@ Open a project, extract frames (choose **Original** size for labelling), then **
 2. **Export training data** to a folder on the phone.
 3. **Train** with [`ml/train_colab.ipynb`](ml/train_colab.ipynb) on Google Colab's free GPU.
 4. **Import model file**, then detect one frame or all frames, and accept or reject what it finds.
+
+### Tracking
+
+Extract **Every frame**, then **Detect all frames**. The app estimates who is bowling and where the ball was released, and follows the candidate that moves like a ball. **Show all candidates** shows everything it considered. **Compare on your labels** measures it against frames you marked. The pose model (MoveNet MultiPose, Apache 2.0) is downloaded during the build. See [the Phase 3.1 report](PHASE_3_1_IMPLEMENTATION_REPORT.md) for limits: it has not been tested on real footage.
 
 ### Model format
 

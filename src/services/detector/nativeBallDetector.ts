@@ -9,10 +9,19 @@ export interface NativeObject {
   height: number;
 }
 
+export interface NativeScene {
+  latencyMs: number;
+  people: { score: number; box: number[]; keypoints: number[] }[];
+  shift: number[];
+  /** One per box asked about; -1 when there was no previous frame. */
+  motion: number[];
+}
+
 /** Contract of the Kotlin module in modules/ball-detector. */
 export interface NativeBallDetector {
   load(modelUri: string): Promise<{ inputSize: number; classCount: number }>;
   detect(imageUri: string, minScore: number, grid: number): Promise<{ latencyMs: number; objects: NativeObject[] }>;
+  analyze(imageUri: string, previousUri: string | null, boxes: number[][]): Promise<NativeScene>;
   release(): Promise<void>;
 }
 
@@ -22,5 +31,6 @@ const native = () => (module ??= requireNativeModule<NativeBallDetector>('BallDe
 export const nativeBallDetector: NativeBallDetector = {
   load: (uri) => native().load(uri),
   detect: (uri, minScore, grid) => native().detect(uri, minScore, grid),
+  analyze: (uri, previous, boxes) => native().analyze(uri, previous, boxes),
   release: () => native().release(),
 };

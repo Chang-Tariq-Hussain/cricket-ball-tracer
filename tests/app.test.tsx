@@ -244,7 +244,12 @@ test('label a frame by hand, import a model, detect and reject', async () => {
   expect(screen.getByText('Not run on this frame')).toBeTruthy();
   await press('Detect all frames');
   expect(await screen.findByText('5 of 5')).toBeTruthy();
-  expect(await screen.findByText('1 possible ball(s)')).toBeTruthy();
+  // The fake object never moves, so tracking rightly refuses it.
+  expect(await screen.findByText('Lost: no ball tracked')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Accept 1' })).toBeNull();
+  await press('Compare');
+  expect(screen.getByText(/With tracking: found 0/)).toBeTruthy();
+  await press('Show all candidates');
   await press('Accept 1');
   expect(screen.getByText('1 ball(s) labelled on this frame.')).toBeTruthy();
   await press('Undo 1');

@@ -6,6 +6,8 @@ import type { FrameAnnotation, FrameResult, Grid } from '@/types/detection';
 export interface DetectionRun {
   modelId: string;
   grid: Grid;
+  /** Bumped when stored results gain information, so old runs are redone. */
+  version: number;
 }
 
 function folder(projectId: string, name: 'detections' | 'annotations'): Directory {

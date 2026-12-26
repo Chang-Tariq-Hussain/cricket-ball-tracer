@@ -6,6 +6,8 @@ import { detectionStorage } from './detectionStorage';
 
 /** Results are saved this often, so little is lost if the app is closed. */
 const BATCH_SIZE = 5;
+/** 2: results carry body pose and movement. */
+const RESULT_VERSION = 2;
 
 export interface DetectionJob {
   projectId: string | null;
@@ -25,6 +27,8 @@ export interface DetectionInput {
   video: Size;
   grid: Grid;
 }
+
+const previousOf = (frames: FrameRecord[], frame: FrameRecord) => frames[frames.indexOf(frame) - 1];
 
 /** Runs one batch at a time, holding one frame image in memory (natively) at once. */
 export class DetectionJobManager {
@@ -89,7 +93,7 @@ export class DetectionJobManager {
     if (this.task) return;
     const work = (async () => {
       await this.prepare(input);
-      await detectionStorage.append(input.projectId, [await this.service.detect(frame, input.video, input.grid)]);
+      await detectionStorage.append(input.projectId, [await this.service.detect(frame, input.video, input.grid, previousOf(input.frames, frame))]);
     })();
     this.task = work.catch(() => undefined).finally(() => {
       this.task = null;
@@ -100,8 +104,8 @@ export class DetectionJobManager {
   private async prepare({ projectId, grid }: DetectionInput): Promise<void> {
     const model = await this.service.load();
     const run = await detectionStorage.run(projectId);
-    if (run?.modelId !== model.id || run.grid !== grid) {
-      await detectionStorage.startRun(projectId, { modelId: model.id, grid });
+    if (run?.modelId !== model.id || run.grid !== grid || run.version !== RESULT_VERSION) {
+      await detectionStorage.startRun(projectId, { modelId: model.id, grid, version: RESULT_VERSION });
     }
   }
 
@@ -121,7 +125,7 @@ export class DetectionJobManager {
       for (const frame of todo.slice(start, start + BATCH_SIZE)) {
         if (this.stopRequested) break;
         try {
-          const result = await this.service.detect(frame, input.video, input.grid);
+          const result = await this.service.detect(frame, input.video, input.grid, previousOf(input.frames, frame));
           latency += result.latencyMs;
           measured++;
           done++;

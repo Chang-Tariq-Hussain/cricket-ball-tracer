@@ -1,7 +1,7 @@
 import { File, Directory } from 'expo-file-system';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Alert, StyleSheet, View } from 'react-native';
 
 import { AppText } from '@/components/AppText';
@@ -10,6 +10,10 @@ import { Chips } from '@/components/Chips';
 import { Card, InfoRow, Screen } from '@/components/Layout';
 import { ErrorState, LoadingState } from '@/components/StateViews';
 import { clampPosition } from '@/features/frames/frameNavigationService';
+import { analyseDelivery } from '@/features/tracking/delivery';
+import { drawDelivery, STATE_LABELS } from '@/features/tracking/drawing';
+import { compare, type Comparison, type Score } from '@/features/tracking/evaluate';
+import { median } from '@/features/tracking/space';
 import { SeekBar } from '@/features/video-preview/SeekBar';
 import { useServices } from '@/services/AppServices';
 import { spacing } from '@/theme/tokens';
@@ -83,6 +87,8 @@ export function DetectionScreen() {
   const [drawing, setDrawing] = useState(false);
   /** A box being placed; it is saved only when confirmed. */
   const [draft, setDraft] = useState<{ box: BoundingBox; replaces: number | null } | null>(null);
+  const [debug, setDebug] = useState(false);
+  const [comparison, setComparison] = useState<Comparison | null>(null);
   const [working, setWorking] = useState<'import' | 'frame' | 'export' | null>(null);
 
   const mine = job.projectId === id ? job : null;
@@ -131,6 +137,21 @@ export function DetectionScreen() {
     };
   }, [running]);
 
+  const trackingInput = useMemo(() => {
+    const first = loaded?.frames[0];
+    return loaded && first
+      ? {
+          frames: loaded.frames,
+          results,
+          annotations,
+          aspect: first.width / first.height,
+          view: loaded.project.cameraAngle,
+        }
+      : null;
+  }, [loaded, results, annotations]);
+  // Worked out once a batch run stops, not after every few frames of it.
+  const delivery = useMemo(() => (trackingInput && !running ? analyseDelivery(trackingInput) : null), [trackingInput, running]);
+
   if (error) return <ErrorState title="Detection unavailable" message={error} />;
   if (!loaded) return <LoadingState label="Opening frames…" />;
   const { frames, video, project } = loaded;
@@ -148,12 +169,15 @@ export function DetectionScreen() {
   const frame = frames[index]!;
   const result = results.get(frame.frameIndex);
   const annotation = annotations.get(frame.frameIndex) ?? emptyAnnotation(frame.frameIndex, frame.timestampMs);
-  const visible = (result?.detections ?? []).filter((d) => d.confidence >= threshold);
   const labelledCount = [...annotations.values()].filter(isLabelled).length;
   const go = (next: number) => setPosition(clampPosition(next, frames.length));
-  const nextWithBall = frames.findIndex(
-    (f, i) => i > index && results.get(f.frameIndex)?.detections.some((d) => d.confidence >= threshold),
-  );
+  const ball = delivery?.balls[index];
+  const nextWithBall = delivery?.balls.findIndex((b, i) => i > index && (b.state === 'confirmed' || b.state === 'uncertain')) ?? -1;
+  const sparse = median(frames.slice(1, 40).map((f, i) => f.timestampMs - frames[i]!.timestampMs)) > 45;
+  // Normal view offers only the tracked ball; debugging offers every candidate.
+  const listed = debug
+    ? [...(result?.detections ?? [])].sort((a, b) => b.confidence - a.confidence).slice(0, 10)
+    : (result?.detections ?? []).filter((d) => d.id === ball?.detectionId);
 
   const save = (next: FrameAnnotation) => {
     setAnnotations((all) => new Map(all).set(next.frameIndex, next));
@@ -221,10 +245,11 @@ export function DetectionScreen() {
     setDraft(null);
   };
 
+  const drawn = delivery
+    ? drawDelivery(delivery, index, frame.timestampMs, result, debug, frame.width / frame.height)
+    : { overlays: [], marks: [] };
   const overlays: Overlay[] = [
-    ...visible
-      .filter((d) => !annotation.rejected.includes(d.id) && !annotation.boxes.some((b) => b.detectionId === d.id))
-      .map((d) => ({ key: d.id, box: d.box, kind: 'model' as const, label: `${BALL_CLASS_LABELS[d.ballClass]} ${percent(d.confidence)}` })),
+    ...drawn.overlays.filter((o) => !annotation.boxes.some((b) => b.detectionId === o.key)),
     ...annotation.boxes
       .map((b, i) => ({ key: `label-${i}`, box: b.box, kind: 'label' as const, label: BALL_CLASS_LABELS[b.ballClass] }))
       .filter((_, i) => i !== draft?.replaces),
@@ -234,9 +259,13 @@ export function DetectionScreen() {
     ? 'Not run on this frame'
     : result.status === 'failed'
       ? `Failed: ${result.error}`
-      : visible.length
-        ? `${visible.length} possible ball(s)`
-        : `No ball found above ${percent(threshold)}`;
+      : ball
+        ? STATE_LABELS[ball.state]
+        : 'Tracking is worked out when detection stops';
+  const rate = (score: Score) =>
+    `found ${score.found}, missed ${score.missed}, false ${score.false}` +
+    (score.precision === null ? '' : `, precision ${percent(score.precision)}`) +
+    (score.recall === null ? '' : `, recall ${percent(score.recall)}`);
 
   return (
     <Screen>
@@ -311,6 +340,7 @@ export function DetectionScreen() {
           uri={frame.localUri!}
           size={frame}
           overlays={overlays}
+          marks={drawn.marks}
           draft={draft?.box}
           onMove={(box) => setDraft((d) => d && { ...d, box })}
           onDraw={
@@ -372,16 +402,29 @@ export function DetectionScreen() {
         <InfoRow label="Timestamp" value={formatTimestamp(frame.timestampMs)} />
         {model ? (
           <>
-            <Chips
-              label="Minimum confidence"
-              options={THRESHOLDS}
-              value={threshold}
-              onChange={(next) => {
-                setThreshold(next);
-                settings.setThreshold(next).catch(() => undefined);
-              }}
-            />
             <AppText>{status}</AppText>
+            {delivery && results.size ? (
+              <>
+                <InfoRow
+                  label="Bowler"
+                  value={
+                    delivery.bowler
+                      ? `${delivery.bowler.arm === 'left' ? 'Left' : 'Right'} arm${delivery.bowler.uncertain ? ' (uncertain)' : ''}`
+                      : 'Not identified'
+                  }
+                />
+                <InfoRow
+                  label="Release"
+                  value={
+                    delivery.release
+                      ? `about ${formatTimestamp(delivery.release.timeMs)}, ${delivery.release.source === 'ball' ? 'from the ball' : 'from the arm only'}`
+                      : 'Not established'
+                  }
+                />
+              </>
+            ) : null}
+            {sparse ? <AppText tone="danger">These frames are far apart. For tracking, extract “Every frame” again.</AppText> : null}
+            {result?.sceneError ? <AppText tone="danger">Body pose failed on this frame: {result.sceneError}</AppText> : null}
             <Button
               label="Detect this frame"
               variant="secondary"
@@ -390,9 +433,13 @@ export function DetectionScreen() {
               onPress={detectFrame}
             />
             {nextWithBall >= 0 && !editing ? <Button label="Next frame with a ball" variant="secondary" onPress={() => go(nextWithBall)} /> : null}
+            <Button label={debug ? 'Hide debug view' : 'Show all candidates'} variant="secondary" onPress={() => setDebug(!debug)} />
+            {annotation.rejected.length && !debug ? (
+              <Button label="Undo rejections on this frame" variant="secondary" onPress={() => save({ ...annotation, rejected: [] })} />
+            ) : null}
           </>
         ) : null}
-        {(editing ? [] : visible).map((d, n) => {
+        {(editing ? [] : listed).map((d, n) => {
           const decision = annotation.boxes.some((b) => b.detectionId === d.id)
             ? 'Accepted'
             : annotation.rejected.includes(d.id)
@@ -424,6 +471,41 @@ export function DetectionScreen() {
           );
         })}
       </Card>
+
+      {model && results.size ? (
+        <Card>
+          <AppText variant="heading">Compare on your labels</AppText>
+          <AppText tone="muted">
+            Marks the plain detector (most confident box) and the tracker against the frames you labelled. It is only a
+            fair test on videos the model was not trained on.
+          </AppText>
+          <Chips
+            label="Plain detector: minimum confidence"
+            options={THRESHOLDS}
+            value={threshold}
+            onChange={(next) => {
+              setThreshold(next);
+              setComparison(null);
+              settings.setThreshold(next).catch(() => undefined);
+            }}
+          />
+          <Button
+            label="Compare"
+            variant="secondary"
+            disabled={running || !trackingInput}
+            onPress={() => trackingInput && setComparison(compare(trackingInput, threshold))}
+          />
+          {comparison ? (
+            <>
+              <AppText>
+                {comparison.frames} labelled frame(s), {comparison.withoutBall} without a ball.
+              </AppText>
+              <AppText>Plain detector: {rate(comparison.singleFrame)}</AppText>
+              <AppText>With tracking: {rate(comparison.tracking)}</AppText>
+            </>
+          ) : null}
+        </Card>
+      ) : null}
 
       <Card>
         <AppText variant="heading">Your labels</AppText>

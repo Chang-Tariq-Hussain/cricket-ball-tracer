@@ -10,19 +10,28 @@ import type { BoundingBox, Size } from '@/types/detection';
 import { boxBetween, contain, moveBox, toImage, type Point } from './geometry';
 
 const DRAFT_COLOR = '#FFD60A';
+const BOWLER_COLOR = '#FF9F0A';
 const ZOOM = [1, 2, 4, 8].map((value) => ({ value, label: `${value}×` }));
 
 export interface Overlay {
   key: string;
   box: BoundingBox;
   label: string;
-  kind: 'model' | 'label';
+  /** 'predicted' was not seen by the model and is drawn dashed. */
+  kind: 'model' | 'label' | 'predicted' | 'bowler';
 }
+
+/** Positions are 0..1 of the frame; a ring's radius is a share of the frame height. */
+export type Mark =
+  | { type: 'dot'; key: string; x: number; y: number; color: string; hollow?: boolean }
+  | { type: 'line'; key: string; from: { x: number; y: number }; to: { x: number; y: number }; color: string }
+  | { type: 'ring'; key: string; x: number; y: number; radius: number; color: string };
 
 interface Props {
   uri: string;
   size: Size;
   overlays: Overlay[];
+  marks?: Mark[];
   /** A box not yet confirmed. While there is one, dragging anywhere moves it. */
   draft?: BoundingBox | null;
   onMove?: (box: BoundingBox) => void;
@@ -31,7 +40,7 @@ interface Props {
 }
 
 /** A frame with boxes over it, zoomable so a small ball can be boxed accurately. */
-export function FrameCanvas({ uri, size, overlays, draft = null, onMove, onDraw }: Props) {
+export function FrameCanvas({ uri, size, overlays, marks = [], draft = null, onMove, onDraw }: Props) {
   const { colors } = useTheme();
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -107,9 +116,60 @@ export function FrameCanvas({ uri, size, overlays, draft = null, onMove, onDraw 
             fadeDuration={0}
             style={StyleSheet.absoluteFill}
           />
+          {marks.map((mark) => {
+            const px = (p: Point) => ({ x: rect.left + p.x * rect.width, y: rect.top + p.y * rect.height });
+            if (mark.type === 'line') {
+              const from = px(mark.from);
+              const to = px(mark.to);
+              const length = Math.hypot(to.x - from.x, to.y - from.y);
+              return (
+                <View
+                  key={mark.key}
+                  testID="mark-line"
+                  style={{
+                    position: 'absolute',
+                    left: (from.x + to.x) / 2 - length / 2,
+                    top: (from.y + to.y) / 2 - 1 / zoom,
+                    width: length,
+                    height: 2 / zoom,
+                    backgroundColor: mark.color,
+                    transform: [{ rotate: `${Math.atan2(to.y - from.y, to.x - from.x)}rad` }],
+                  }}
+                />
+              );
+            }
+            const at = px(mark);
+            const radius = mark.type === 'ring' ? mark.radius * rect.height : 3 / zoom;
+            const hollow = mark.type === 'ring' || mark.hollow;
+            return (
+              <View
+                key={mark.key}
+                testID={`mark-${mark.type}`}
+                style={{
+                  position: 'absolute',
+                  left: at.x - radius,
+                  top: at.y - radius,
+                  width: radius * 2,
+                  height: radius * 2,
+                  borderRadius: radius,
+                  borderWidth: hollow ? 1.5 / zoom : 0,
+                  borderStyle: mark.type === 'ring' ? 'dashed' : 'solid',
+                  borderColor: mark.color,
+                  backgroundColor: hollow ? 'transparent' : mark.color,
+                }}
+              />
+            );
+          })}
           {boxes.map(({ key, box, label, kind }) => {
             const border = 2 / zoom;
-            const color = kind === 'model' ? colors.blue : kind === 'label' ? colors.green : DRAFT_COLOR;
+            const color =
+              kind === 'model' || kind === 'predicted'
+                ? colors.blue
+                : kind === 'label'
+                  ? colors.green
+                  : kind === 'bowler'
+                    ? BOWLER_COLOR
+                    : DRAFT_COLOR;
             return (
               <View
                 key={key}
@@ -123,6 +183,7 @@ export function FrameCanvas({ uri, size, overlays, draft = null, onMove, onDraw 
                   height: box.height * rect.height + 2 * border,
                   borderWidth: border,
                   borderColor: color,
+                  borderStyle: kind === 'predicted' ? 'dashed' : 'solid',
                 }}
               >
               {label ? (

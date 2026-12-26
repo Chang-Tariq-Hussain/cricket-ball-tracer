@@ -1,4 +1,4 @@
-import type { NativeBallDetector, NativeObject } from '@/services/detector/nativeBallDetector';
+import type { NativeBallDetector, NativeObject, NativeScene } from '@/services/detector/nativeBallDetector';
 
 /** Stands in for the Kotlin module in tests. The app itself never produces detections without a model. */
 export function fakeDetector() {
@@ -8,6 +8,7 @@ export function fakeDetector() {
     images: [] as string[],
     failing: new Set<string>(),
     objects: [{ classIndex: 0, score: 0.8, x: 0.1, y: 0.2, width: 0.05, height: 0.1 }] as NativeObject[],
+    scene: { latencyMs: 20, people: [], shift: [0, 0], motion: [] } as NativeScene,
     beforeDetect: async (_count: number) => {},
   };
   const detector: NativeBallDetector = {
@@ -21,6 +22,7 @@ export function fakeDetector() {
       if (fake.failing.has(uri)) throw new Error('This frame image could not be read.');
       return { latencyMs: 40, objects: fake.objects };
     },
+    analyze: async () => fake.scene,
     release: async () => {},
   };
   return { fake, detector };

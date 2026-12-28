@@ -11,10 +11,11 @@ import { Card, InfoRow, Screen } from '@/components/Layout';
 import { ErrorState, LoadingState } from '@/components/StateViews';
 import { clampPosition } from '@/features/frames/frameNavigationService';
 import { analyseDelivery } from '@/features/tracking/delivery';
-import { drawDelivery, labelTrail, STATE_LABELS } from '@/features/tracking/drawing';
+import { personAt } from '@/features/tracking/bowler';
+import { drawDelivery, labelTrail, personBoxes, STATE_LABELS } from '@/features/tracking/drawing';
 import { median } from '@/features/tracking/space';
 import { matches } from '@/features/validation/metrics';
-import { validationStorage, type VideoMeta } from '@/features/validation/validationStorage';
+import { DEFAULT_META, validationStorage, type VideoMeta } from '@/features/validation/validationStorage';
 import { SeekBar } from '@/features/video-preview/SeekBar';
 import { useServices } from '@/services/AppServices';
 import { spacing } from '@/theme/tokens';
@@ -39,6 +40,12 @@ import { exportDataset } from './exportDataset';
 import { FrameCanvas, type Overlay } from './FrameCanvas';
 import { moveBox, resizeBox } from './geometry';
 
+const RELEASE_SOURCES = { user: 'marked by you', ball: 'from the ball', arm: 'from the arm only' };
+const ARMS = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'left', label: 'Left arm' },
+  { value: 'right', label: 'Right arm' },
+] as const;
 const PATHS = [
   { value: 'corrected', label: 'With my corrections' },
   { value: 'ai', label: 'AI only' },
@@ -90,7 +97,9 @@ export function DetectionScreen() {
   const [annotations, setAnnotations] = useState(new Map<number, FrameAnnotation>());
   const [position, setPosition] = useState(0);
   const [path, setPath] = useState<'corrected' | 'ai'>('corrected');
-  const [meta, setMeta] = useState<VideoMeta>({ releaseFrame: null, testOnly: false });
+  const [meta, setMeta] = useState<VideoMeta>(DEFAULT_META);
+  /** Choosing the bowler: null when not choosing, else the tapped point waiting to be confirmed. */
+  const [picking, setPicking] = useState<{ at: { x: number; y: number } | null } | null>(null);
   const [grid, setGrid] = useState<Grid>(1);
   const [ballClass, setBallClass] = useState<LabelClass>('white-ball');
   const [drawing, setDrawing] = useState(false);
@@ -154,9 +163,20 @@ export function DetectionScreen() {
           annotations: path === 'ai' ? undefined : annotations,
           aspect: first.width / first.height,
           view: loaded.project.cameraAngle,
+          // "AI only" leaves out everything the user told the app.
+          ...(path === 'ai'
+            ? {}
+            : {
+                picks: meta.bowlerPicks.flatMap((p) => {
+                  const at = loaded.frames.findIndex((f) => f.frameIndex === p.frameIndex);
+                  return at < 0 ? [] : [{ frame: at, x: p.x, y: p.y }];
+                }),
+                arm: meta.bowlerArm,
+                releaseFrame: meta.releaseFrame,
+              }),
         }
       : null;
-  }, [loaded, results, annotations, path]);
+  }, [loaded, results, annotations, path, meta]);
   // Worked out once a batch run stops, not after every few frames of it.
   const delivery = useMemo(() => (trackingInput && !running ? analyseDelivery(trackingInput) : null), [trackingInput, running]);
 
@@ -280,7 +300,26 @@ export function DetectionScreen() {
     setMeta(next);
     validationStorage.saveMeta(id, next).catch((cause: unknown) => Alert.alert('Not saved', message(cause)));
   };
-  const overlays: Overlay[] = [
+  const tapped = picking?.at ? personAt(result?.people ?? [], picking.at.x, picking.at.y) : null;
+  const choosing: Overlay[] =
+    picking && delivery
+      ? personBoxes(delivery, index).map((o) => (o.box === tapped?.box ? { ...o, kind: 'draft' as never, label: 'Bowler?' } : o))
+      : [];
+  const confirmBowler = () => {
+    if (!picking?.at) return;
+    const pick = { frameIndex: frame.frameIndex, ...picking.at };
+    saveMeta({ ...meta, bowlerPicks: [...meta.bowlerPicks.filter((p) => p.frameIndex !== frame.frameIndex), pick] });
+    setPath('corrected');
+    setPicking(null);
+  };
+  const bowlerText = !delivery
+    ? ''
+    : delivery.bowler
+      ? `${delivery.bowler.arm === 'left' ? 'Left' : 'Right'} arm, ${delivery.bowler.manual ? 'chosen by you' : 'found automatically'}`
+      : delivery.identification === 'uncertain'
+        ? 'Uncertain: choose the bowler'
+        : 'Not identified: choose the bowler';
+  const overlays: Overlay[] = picking ? choosing : [
     ...drawn.overlays.filter((o) => !annotation.boxes.some((b) => b.detectionId === o.key)),
     ...annotation.boxes
       .map((b, i) => ({ key: `label-${i}`, box: b.box, kind: 'label' as const, label: BALL_CLASS_LABELS[b.ballClass] }))
@@ -291,8 +330,10 @@ export function DetectionScreen() {
     ? 'Not run on this frame'
     : result.status === 'failed'
       ? `Failed: ${result.error}`
-      : ball
-        ? STATE_LABELS[ball.state]
+      : ball && delivery?.gateMs != null && frame.timestampMs < delivery.gateMs && !ball.box
+        ? 'Before release: the ball is not tracked yet'
+        : ball
+          ? STATE_LABELS[ball.state]
         : 'Tracking is worked out when detection stops';
   return (
     <Screen>
@@ -367,7 +408,8 @@ export function DetectionScreen() {
           uri={frame.localUri!}
           size={frame}
           overlays={overlays}
-          marks={[...drawn.marks, ...myTrail]}
+          marks={picking ? [] : [...drawn.marks, ...myTrail]}
+          onTap={picking ? (at) => setPicking({ at }) : undefined}
           draft={draft?.box}
           onMove={(box) => setDraft((d) => d && { ...d, box })}
           onDraw={
@@ -435,23 +477,55 @@ export function DetectionScreen() {
             <AppText>{status}</AppText>
             {delivery && results.size ? (
               <>
-                <InfoRow
-                  label="Bowler"
-                  value={
-                    delivery.bowler
-                      ? `${delivery.bowler.arm === 'left' ? 'Left' : 'Right'} arm${delivery.bowler.uncertain ? ' (uncertain)' : ''}`
-                      : 'Not identified'
-                  }
-                />
+                <InfoRow label="Bowler" value={bowlerText} />
                 <InfoRow
                   label="Release"
                   value={
                     delivery.release
-                      ? `about ${formatTimestamp(delivery.release.timeMs)}, ${delivery.release.source === 'ball' ? 'from the ball' : 'from the arm only'}`
+                      ? `about ${formatTimestamp(delivery.release.timeMs)}, ${RELEASE_SOURCES[delivery.release.source]}`
                       : 'Not established'
                   }
                 />
               </>
+            ) : null}
+            {delivery && results.size ? (
+              picking ? (
+                <>
+                  <AppText tone="green">
+                    {tapped ? 'Confirm if the highlighted person is the bowler. The choice applies from this frame on.' : 'Tap the bowler in the picture.'}
+                  </AppText>
+                  {tapped ? <Button label="Confirm bowler" onPress={confirmBowler} /> : null}
+                  <Button label="Cancel choosing" variant="secondary" onPress={() => setPicking(null)} />
+                </>
+              ) : (
+                <>
+                  <Button
+                    label="Choose the bowler"
+                    variant="secondary"
+                    disabled={editing || !result?.people?.length}
+                    onPress={() => {
+                      setDrawing(false);
+                      setPicking({ at: null });
+                    }}
+                  />
+                  {meta.bowlerPicks.length ? (
+                    <>
+                      <Chips label="Bowling arm" options={ARMS} value={meta.bowlerArm} onChange={(bowlerArm) => saveMeta({ ...meta, bowlerArm })} />
+                      <Button
+                        label="Clear my bowler choice"
+                        variant="secondary"
+                        onPress={() => saveMeta({ ...meta, bowlerPicks: [], bowlerArm: 'auto' })}
+                      />
+                    </>
+                  ) : null}
+                  {delivery.gateMs === null ? (
+                    <AppText tone="muted">
+                      The release is not certain, so the ball is searched for in every frame. Choose the bowler, or mark the release
+                      frame below, to start the trail at release.
+                    </AppText>
+                  ) : null}
+                </>
+              )
             ) : null}
             {sparse ? <AppText tone="danger">These frames are far apart. For tracking, extract “Every frame” again.</AppText> : null}
             {result?.sceneError ? <AppText tone="danger">Body pose failed on this frame: {result.sceneError}</AppText> : null}

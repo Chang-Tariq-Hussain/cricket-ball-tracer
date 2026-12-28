@@ -44,7 +44,7 @@
     "android": "expo run:android",
     "prebuild": "expo prebuild --platform android",
     "typecheck": "tsc --noEmit",
-    "test": "jest --maxWorkers=2 --forceExit"
+    "test": "jest --maxWorkers=8 --forceExit"
   },
   "private": true,
   "jest": {

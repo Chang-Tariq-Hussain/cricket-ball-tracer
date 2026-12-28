@@ -31,16 +31,20 @@ const delivery = (ballFrom = 10, ballTo = 28) =>
     if (i >= ballFrom && i <= ballTo && i !== 17 && i !== 18) {
       detections.push(candidate(`ball-${i}`, flight(i), 0.35, 0.02, 0.9));
     }
-    return { detections, people: [body(0.3, hand(i)), body(keeper)] };
+    // The bowler steps in to the crease before the arm comes over.
+    const back = Math.max(0, 10 - i) * 0.03;
+    const [hx, hy] = hand(i);
+    return { detections, people: [body(0.3 - back, [hx - back, hy]), body(keeper)] };
   });
 
-test('the bowler is the person whose arm swings over, not the other one', () => {
+test('the bowler is the person who comes in and takes an arm over, not the other one', () => {
   const input = delivery();
   const frames = input.frames.map((f) => ({ timeMs: f.timestampMs, people: input.results.get(f.frameIndex)!.people! }));
-  const bowler = findBowler(frames, ASPECT)!;
-  expect(bowler.arm).toBe('right');
-  expect(bowler.sightings.get(0)!.box.x).toBeCloseTo(0.2 / ASPECT);
-  expect(findBowler(frames.map((f) => ({ ...f, people: f.people.slice(1) })), ASPECT)).toBeNull();
+  const { bowler, identification } = findBowler(frames, ASPECT);
+  expect(identification).toBe('auto');
+  expect(bowler!.arm).toBe('right');
+  expect(bowler!.sightings.get(10)!.box.x).toBeCloseTo(0.2 / ASPECT);
+  expect(findBowler(frames.map((f) => ({ ...f, people: f.people.slice(1) })), ASPECT).bowler).toBeNull();
 });
 
 test('the moving ball is chosen over a brighter shoe and logo', () => {

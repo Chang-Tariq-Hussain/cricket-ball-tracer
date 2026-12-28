@@ -1,7 +1,7 @@
 /** Puts pose, release and ball tracking together into one answer per frame. */
 import type { BoundingBox, FrameAnnotation, FrameResult } from '@/types/detection';
 
-import { BODY, findBowler, point, torsoLength, type Bowler } from './bowler';
+import { BODY, findBowler, point, torsoLength, type Arm, type Bowler, type Identification, type Pick, type Sighting } from './bowler';
 import { distance, toSpace, type CameraView, type Point } from './space';
 import { track, type Candidate, type FrameContext, type Release, type Track } from './tracker';
 
@@ -20,13 +20,17 @@ export interface Ball {
 }
 
 export interface ReleaseEstimate extends Release {
-  /** 'ball': the ball was seen leaving the hand. 'arm': only the arm's position suggests it. */
-  source: 'ball' | 'arm';
+  /** 'user': marked by hand. 'ball': seen leaving the hand. 'arm': only the arm suggests it. */
+  source: 'user' | 'ball' | 'arm';
 }
 
 export interface Delivery {
   balls: Ball[];
   bowler: Bowler | null;
+  identification: Identification;
+  people: Sighting[][];
+  /** Nothing the model saw before this time is tracked; null when the release is not trusted. */
+  gateMs: number | null;
   release: ReleaseEstimate | null;
   tracks: Track[];
 }
@@ -38,7 +42,15 @@ export interface DeliveryInput {
   /** Frame width / height. */
   aspect: number;
   view: CameraView;
+  /** The bowler as chosen by the user; overrides the automatic choice. */
+  picks?: Pick[];
+  arm?: Arm | 'auto';
+  /** Source frame number the user marked as the release. */
+  releaseFrame?: number | null;
 }
+
+/** The hand is highest at about release, so allow this much before it. */
+const BEFORE_TOP_MS = 100;
 
 const LOST: Ball = { state: 'lost', box: null, detectionId: null, confidence: null, manual: false };
 
@@ -80,31 +92,67 @@ function contextFor({ frames, results, aspect }: DeliveryInput): FrameContext[] 
   });
 }
 
+/** The first tracked sighting near the bowling hand, around the swing. */
+function ballLeaving(tracks: Track[], top: NonNullable<Bowler['top']>): ReleaseEstimate | null {
+  for (const t of tracks) {
+    const near = t.points.filter((p) => p.timeMs >= top.timeMs - BEFORE_TOP_MS && p.timeMs <= top.timeMs + 400);
+    const starts = near.find((p) => distance(p.at, top.wrist) <= top.torso * 2);
+    if (starts) return { timeMs: starts.timeMs, at: starts.at, radius: top.torso * 0.4, source: 'ball' };
+  }
+  return null;
+}
+
 export function analyseDelivery(input: DeliveryInput): Delivery {
   const { frames, results, annotations, aspect, view } = input;
-  const bowler = findBowler(
-    frames.map((f) => ({ timeMs: f.timestampMs, people: results.get(f.frameIndex)?.people ?? [] })),
+  const { bowler, identification, people } = findBowler(
+    frames.map((f) => {
+      const result = results.get(f.frameIndex);
+      return { timeMs: f.timestampMs, people: result?.people ?? [], shift: result?.shift };
+    }),
     aspect,
+    input.picks,
+    input.arm,
   );
+  const top = bowler?.top ?? null;
   // Where the hand was at the top of the swing: a place to favour, never a limit.
-  const fromArm: Release | null = bowler && {
-    timeMs: bowler.top.timeMs,
-    at: bowler.top.wrist,
-    radius: bowler.top.torso * 0.6,
-  };
-  const tracks = track(candidatesFor(input), contextFor(input), view, fromArm);
+  const fromArm: Release | null = top && { timeMs: top.timeMs, at: top.wrist, radius: top.torso * 0.6 };
 
-  let release: ReleaseEstimate | null = fromArm && { ...fromArm, source: 'arm' };
-  if (bowler && fromArm) {
-    // Better evidence: the first tracked sighting clear of the hand, near the swing.
-    for (const t of tracks) {
-      const near = t.points.filter((p) => p.timeMs >= fromArm.timeMs - 200 && p.timeMs <= fromArm.timeMs + 400);
-      const starts = near.find((p) => distance(p.at, fromArm.at) <= bowler.top.torso * 2);
-      if (starts) {
-        release = { timeMs: starts.timeMs, at: starts.at, radius: bowler.top.torso * 0.4, source: 'ball' };
-        break;
-      }
+  const marked = frames.findIndex((f) => f.frameIndex === input.releaseFrame);
+  const markedMs = marked >= 0 ? frames[marked]!.timestampMs : null;
+  let markedRelease: Release | null = null;
+  if (markedMs !== null) {
+    const person = bowler?.sightings.get(marked);
+    const hand = person && bowler && point(person, bowler.arm === 'left' ? BODY.leftWrist : BODY.rightWrist, aspect);
+    markedRelease = hand ? { timeMs: markedMs, at: hand, radius: torsoLength(person, aspect) * 0.6 } : null;
+  }
+
+  const candidates = candidatesFor(input);
+  const context = contextFor(input);
+  const after = (ms: number) => candidates.filter((c) => c.manual || c.timeMs >= ms);
+
+  /*
+   * The ball is only tracked from release on, when the release can be trusted:
+   * marked by the user, from a bowler they chose, or from an automatic bowler
+   * whose hand the ball was actually seen leaving. Otherwise the whole video is
+   * searched, so a wrong or missing bowler never stops ball detection.
+   */
+  let gateMs: number | null = markedMs ?? (bowler?.manual && top ? top.timeMs - BEFORE_TOP_MS : null);
+  let tracks = track(gateMs === null ? candidates : after(gateMs), context, view, markedRelease ?? fromArm);
+  if (gateMs === null && top && fromArm && ballLeaving(tracks, top)) {
+    const later = track(after(top.timeMs - BEFORE_TOP_MS), context, view, fromArm);
+    if (later.length) {
+      gateMs = top.timeMs - BEFORE_TOP_MS;
+      tracks = later;
     }
+  }
+
+  let release: ReleaseEstimate | null = null;
+  if (markedMs !== null) {
+    const first = tracks.flatMap((t) => t.points).filter((p) => p.timeMs >= markedMs).sort((a, b) => a.timeMs - b.timeMs)[0];
+    const at = markedRelease?.at ?? first?.at;
+    if (at) release = { timeMs: markedMs, at, radius: markedRelease?.radius ?? 0.04, source: 'user' };
+  } else if (top && fromArm) {
+    release = ballLeaving(tracks, top) ?? { ...fromArm, source: 'arm' };
   }
 
   const balls: Ball[] = frames.map(() => LOST);
@@ -146,5 +194,5 @@ export function analyseDelivery(input: DeliveryInput): Delivery {
       guess(f, at, last.size);
     }
   }
-  return { balls, bowler, release, tracks };
+  return { balls, bowler, identification, people, gateMs, release, tracks };
 }

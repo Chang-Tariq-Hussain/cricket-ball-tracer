@@ -12,7 +12,12 @@ export interface VideoMeta {
   releaseFrame: number | null;
   /** Kept out of training data, so it stays a fair test. */
   testOnly: boolean;
+  /** Taps naming the bowler: source frame number and position, 0..1. Empty means automatic. */
+  bowlerPicks: { frameIndex: number; x: number; y: number }[];
+  bowlerArm: 'auto' | 'left' | 'right';
 }
+
+export const DEFAULT_META: VideoMeta = { releaseFrame: null, testOnly: false, bowlerPicks: [], bowlerArm: 'auto' };
 
 const MAX_RECORDS = 10;
 
@@ -51,7 +56,7 @@ export const validationStorage = {
 
   async meta(projectId: string): Promise<VideoMeta> {
     const saved = await readJson<VideoMeta>(new File(folder(projectId), 'meta.json'));
-    return { releaseFrame: null, testOnly: false, ...saved };
+    return { ...DEFAULT_META, ...saved };
   },
   saveMeta: (projectId: string, meta: VideoMeta) => save(folder(projectId), 'meta.json', meta),
 

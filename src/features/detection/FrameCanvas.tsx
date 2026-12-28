@@ -11,6 +11,7 @@ import { boxBetween, contain, moveBox, toImage, type Point } from './geometry';
 
 const DRAFT_COLOR = '#FFD60A';
 const BOWLER_COLOR = '#FF9F0A';
+const PERSON_COLOR = '#BF5AF2';
 const ZOOM = [1, 2, 4, 8].map((value) => ({ value, label: `${value}×` }));
 
 export interface Overlay {
@@ -18,7 +19,7 @@ export interface Overlay {
   box: BoundingBox;
   label: string;
   /** 'predicted' was not seen by the model and is drawn dashed. */
-  kind: 'model' | 'label' | 'predicted' | 'bowler';
+  kind: 'model' | 'label' | 'predicted' | 'bowler' | 'person';
 }
 
 /** Positions are 0..1 of the frame; a ring's radius is a share of the frame height. */
@@ -37,10 +38,12 @@ interface Props {
   onMove?: (box: BoundingBox) => void;
   /** When set, dragging draws a new box instead of moving the picture. */
   onDraw?: (box: BoundingBox) => void;
+  /** When set, a tap (not a drag) reports the touched point of the picture, 0..1. */
+  onTap?: (at: Point) => void;
 }
 
 /** A frame with boxes over it, zoomable so a small ball can be boxed accurately. */
-export function FrameCanvas({ uri, size, overlays, marks = [], draft = null, onMove, onDraw }: Props) {
+export function FrameCanvas({ uri, size, overlays, marks = [], draft = null, onMove, onDraw, onTap }: Props) {
   const { colors } = useTheme();
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -50,6 +53,7 @@ export function FrameCanvas({ uri, size, overlays, marks = [], draft = null, onM
   const moving = useRef<BoundingBox | null>(null);
   const start = useRef<Point>({ x: 0, y: 0 });
   const last = useRef<Point>({ x: 0, y: 0 });
+  const first = useRef<Point>({ x: 0, y: 0 });
 
   const limit = (value: number, length: number, scale: number) => {
     const room = (length * (scale - 1)) / 2;
@@ -67,13 +71,14 @@ export function FrameCanvas({ uri, size, overlays, marks = [], draft = null, onM
         testID="frame-canvas"
         style={[styles.frame, { aspectRatio: size.width && size.height ? size.width / size.height : 16 / 9 }]}
         onLayout={(event) => setView(event.nativeEvent.layout)}
-        onStartShouldSetResponder={() => !!draft || !!onDraw || zoom > 1}
+        onStartShouldSetResponder={() => !!draft || !!onDraw || !!onTap || zoom > 1}
         onResponderTerminationRequest={() => false}
         onResponderGrant={(event) => {
           const { locationX, locationY, pageX, pageY } = event.nativeEvent;
           // The children ignore touches, so location is relative to this view.
           start.current = { x: locationX, y: locationY };
           last.current = { x: pageX, y: pageY };
+          first.current = { x: pageX, y: pageY };
           moving.current = draft;
           return true; // Keeps the screen from scrolling while drawing.
         }}
@@ -97,7 +102,11 @@ export function FrameCanvas({ uri, size, overlays, marks = [], draft = null, onM
           }
           setOffset((o) => ({ x: limit(o.x + dx, view.width, zoom), y: limit(o.y + dy, view.height, zoom) }));
         }}
-        onResponderRelease={() => {
+        onResponderRelease={(event) => {
+          const { locationX, locationY, pageX, pageY } = event.nativeEvent;
+          if (onTap && Math.hypot(pageX - first.current.x, pageY - first.current.y) < 10) {
+            onTap(toImage({ x: locationX, y: locationY }, view, size, zoom, offset));
+          }
           // Ignore taps: a box must cover at least a couple of pixels.
           if (sketch && sketch.width * size.width >= 2 && sketch.height * size.height >= 2) onDraw?.(sketch);
           setSketch(null);
@@ -169,7 +178,9 @@ export function FrameCanvas({ uri, size, overlays, marks = [], draft = null, onM
                   ? colors.green
                   : kind === 'bowler'
                     ? BOWLER_COLOR
-                    : DRAFT_COLOR;
+                    : kind === 'person'
+                      ? PERSON_COLOR
+                      : DRAFT_COLOR;
             return (
               <View
                 key={key}

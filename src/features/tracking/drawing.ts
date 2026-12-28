@@ -39,6 +39,13 @@ const bodyDots = (person: Person, key: string, color: string): Mark[] =>
     k.score >= 0.2 && (i === 0 || i > 4) ? [{ type: 'dot' as const, key: `${key}-${i}`, x: k.x, y: k.y, color }] : [],
   );
 
+/** Everyone in this frame with the number that follows them through the video. */
+export function personBoxes(delivery: Delivery, index: number): Overlay[] {
+  return delivery.people.flatMap((track, n) =>
+    track.filter((s) => s.frame === index).map((s) => ({ key: `who-${n}`, box: s.person.box, kind: 'person' as const, label: `Person ${n + 1}` })),
+  );
+}
+
 export function drawDelivery(
   delivery: Delivery,
   index: number,
@@ -57,6 +64,7 @@ export function drawDelivery(
       overlays.push({ key: d.id, box: d.box, kind: 'model', label: `${percent(d.confidence)}${motion}` });
     }
     result?.people?.forEach((person, n) => marks.push(...bodyDots(person, `person-${n}`, PERSON)));
+    overlays.push(...personBoxes(delivery, index).filter((o) => o.box !== delivery.bowler?.sightings.get(index)?.box));
   }
 
   // The path so far: filled where seen, hollow where guessed.
@@ -88,7 +96,7 @@ export function drawDelivery(
   const bowler = delivery.bowler;
   const person = bowler?.sightings.get(index);
   if (bowler && person) {
-    overlays.push({ key: 'bowler', box: person.box, kind: 'bowler', label: 'Bowler' });
+    overlays.push({ key: 'bowler', box: person.box, kind: 'bowler', label: bowler.manual ? 'Bowler (your choice)' : 'Bowler' });
     marks.push(...bodyDots(person, 'bowler', BOWLER), ...armLines(person, bowler.arm, 'arm'));
   }
   const release = delivery.release;

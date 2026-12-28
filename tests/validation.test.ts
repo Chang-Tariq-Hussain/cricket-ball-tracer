@@ -9,7 +9,7 @@ import { watchStalls } from '@/features/validation/performance';
 import { exportValidation, reportText, type ReportData } from '@/features/validation/report';
 import { snapshot, truthsFrom } from '@/features/validation/runs';
 import { MIN_EVIDENCE_FRAMES, missingEvidence, type Evidence } from '@/features/validation/scenarios';
-import { validationStorage } from '@/features/validation/validationStorage';
+import { DEFAULT_META, validationStorage } from '@/features/validation/validationStorage';
 import type { FrameRecord } from '@/types/frames';
 
 import { fakeDetector } from './support/fakeDetector';
@@ -170,7 +170,7 @@ test('a finished run is kept with its timings, survives a new model, and test vi
   expect(await detectionStorage.results('v-1')).toEqual(results);
   expect((await validationStorage.runs('v-1'))[0]).toEqual(first[0]);
 
-  await validationStorage.saveMeta('v-1', { releaseFrame: null, testOnly: true });
+  await validationStorage.saveMeta('v-1', { ...DEFAULT_META, testOnly: true });
   const storage = { load: async () => ({ frames }) } as unknown as FrameStorageService;
   const out = new Directory(Paths.document, 'out');
   out.create();
@@ -188,7 +188,7 @@ test('a finished run is kept with its timings, survives a new model, and test vi
   expect(reportText(data)).toContain('Recall: 0%');
   expect(reportText(data)).toContain('White tennis ball, white shoes in the picture: not tested');
   const annotations = [...(await detectionStorage.annotations('v-1')).values()];
-  expect(await exportValidation(out, data, { runs: first, annotations, meta: { releaseFrame: null, testOnly: true }, frames }, 2)).toBe(1);
+  expect(await exportValidation(out, data, { runs: first, annotations, meta: { ...DEFAULT_META, testOnly: true }, frames }, 2)).toBe(1);
   expect(new Directory(out, 'cricket-validation-2').list().map((f: { name: string }) => f.name).sort()).toEqual(['data.json', 'images', 'labels', 'report.md']);
 });
 

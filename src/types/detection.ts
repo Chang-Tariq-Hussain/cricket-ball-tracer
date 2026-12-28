@@ -60,6 +60,7 @@ export interface FrameResult {
   /** How far the whole picture moved since the previous frame, 0..1 of width and height. */
   shift?: { x: number; y: number };
   sceneMs?: number;
+  poseMs?: number;
   /** Why pose and motion are missing for this frame, if they are. */
   sceneError?: string;
 }

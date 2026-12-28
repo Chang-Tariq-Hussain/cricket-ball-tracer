@@ -1,6 +1,7 @@
 import { File, type Directory } from 'expo-file-system';
 
 import type { FrameStorageService } from '@/features/frames/frameStorageService';
+import { validationStorage } from '@/features/validation/validationStorage';
 import { BALL_CLASSES, type FrameAnnotation } from '@/types/detection';
 
 import { isLabelled } from './annotations';
@@ -22,6 +23,8 @@ export interface ExportSummary {
   images: number;
   /** Labelled frames whose image is no longer extracted. */
   missing: number;
+  /** Videos left out because they are kept for testing. */
+  testVideos: number;
 }
 
 /**
@@ -37,10 +40,14 @@ export async function exportDataset(
   const root = destination.createDirectory(`cricket-labels-${stamp}`);
   const images = root.createDirectory('images');
   const labels = root.createDirectory('labels');
-  const summary: ExportSummary = { images: 0, missing: 0 };
+  const summary: ExportSummary = { images: 0, missing: 0, testVideos: 0 };
   for (const id of projectIds) {
     const annotations = [...(await detectionStorage.annotations(id)).values()].filter(isLabelled);
     if (annotations.length === 0) continue;
+    if ((await validationStorage.meta(id)).testOnly) {
+      summary.testVideos++;
+      continue;
+    }
     const state = await frames.load(id);
     const byIndex = new Map(state?.frames.map((f) => [f.frameIndex, f]));
     for (const annotation of annotations) {

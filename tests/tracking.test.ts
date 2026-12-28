@@ -1,7 +1,6 @@
 import { findBowler } from '@/features/tracking/bowler';
 import { analyseDelivery } from '@/features/tracking/delivery';
 import { drawDelivery } from '@/features/tracking/drawing';
-import { compare } from '@/features/tracking/evaluate';
 import { emptyAnnotation, addBox, markNoBall, reject } from '@/features/detection/annotations';
 
 import { ASPECT, body, candidate, scene } from './support/scenes';
@@ -90,20 +89,6 @@ test('corrections change the track: rejected boxes are dropped and marked balls 
   expect(balls[12]!.state).toBe('predicted');
   expect(balls[13]!.state).toBe('lost');
   expect(balls[2]).toMatchObject({ state: 'confirmed', manual: true });
-});
-
-test('comparison against labels: single-frame picks the shoe, tracking finds the ball', () => {
-  const input = delivery();
-  const annotations = new Map(
-    input.frames.map(({ frameIndex: i, timestampMs }) => {
-      const ball = input.results.get(i)!.detections.find((d) => d.id === `ball-${i}`);
-      const label = emptyAnnotation(i, timestampMs);
-      return [i, ball ? addBox(label, ball.box, 'white-ball') : markNoBall(label)];
-    }),
-  );
-  const result = compare({ ...input, annotations }, 0.3);
-  expect(result.singleFrame).toMatchObject({ found: 0, recall: 0, precision: 0 });
-  expect(result.tracking).toMatchObject({ found: 17, false: 0, missed: 0, precision: 1, recall: 1 });
 });
 
 test('the preview marks predictions differently, and debugging shows every candidate', () => {

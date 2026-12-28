@@ -80,6 +80,11 @@ export class BallDetectionService {
     return info;
   }
 
+  /** null when the device cannot say. */
+  memory(): Promise<{ usedMb: number; device: string; emulator: boolean } | null> {
+    return this.native.memory().catch(() => null);
+  }
+
   async release(): Promise<void> {
     this.loadedId = null;
     await this.native.release().catch(() => undefined);
@@ -129,6 +134,7 @@ export class BallDetectionService {
       }));
       result.shift = { x: scene.shift[0]!, y: scene.shift[1]! };
       result.sceneMs = scene.latencyMs;
+      result.poseMs = scene.poseMs;
       result.detections.forEach((d, i) => {
         if ((scene.motion[i] ?? -1) >= 0) d.motion = scene.motion[i];
       });

@@ -1,6 +1,8 @@
 package expo.modules.balldetector
 
 import android.net.Uri
+import android.os.Build
+import android.os.Debug
 import android.os.SystemClock
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.functions.Coroutine
@@ -87,10 +89,21 @@ class BallDetectorModule : Module() {
               "keypoints" to person.keypoints.map { it.toDouble() }
             )
           },
+          "poseMs" to result.poseMs,
           "shift" to listOf(result.shiftX, result.shiftY),
           "motion" to result.motion
         )
       }
+    }
+
+    AsyncFunction("memory") {
+      val info = Debug.MemoryInfo()
+      Debug.getMemoryInfo(info)
+      mapOf(
+        "usedMb" to info.totalPss / 1024.0,
+        "device" to "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}",
+        "emulator" to (Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
+      )
     }
 
     AsyncFunction("release") Coroutine { ->

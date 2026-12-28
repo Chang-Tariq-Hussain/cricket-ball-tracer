@@ -9,7 +9,8 @@ const BOWLER = '#FF9F0A';
 const RELEASE = '#FF453A';
 const BALL = '#64D2FF';
 const PERSON = '#BF5AF2';
-const TRAIL = 20;
+const LABEL = '#30D158';
+export const TRAIL = 20;
 
 export const STATE_LABELS: Record<Ball['state'], string> = {
   confirmed: 'Confirmed: seen and follows the path',
@@ -95,4 +96,11 @@ export function drawDelivery(
     marks.push({ type: 'ring', key: 'release', x: release.at.x / aspect, y: release.at.y, radius: release.radius, color: RELEASE });
   }
   return { overlays, marks };
+}
+
+/** Dots where the user marked the ball, over the same stretch as the app's path. */
+export function labelTrail(labels: ({ x: number; y: number; width: number; height: number } | null)[], index: number): Mark[] {
+  return labels.slice(Math.max(0, index - TRAIL), index + 1).flatMap((box, i) =>
+    box ? [{ type: 'dot' as const, key: `mine-${i}`, x: box.x + box.width / 2, y: box.y + box.height / 2, color: LABEL }] : [],
+  );
 }

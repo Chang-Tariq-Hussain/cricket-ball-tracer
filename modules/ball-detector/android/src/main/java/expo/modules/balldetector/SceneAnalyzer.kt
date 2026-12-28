@@ -7,7 +7,13 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-data class Scene(val people: List<Person>, val shiftX: Double, val shiftY: Double, val motion: List<Double>)
+data class Scene(
+  val people: List<Person>,
+  val shiftX: Double,
+  val shiftY: Double,
+  val motion: List<Double>,
+  val poseMs: Double
+)
 
 /** Body pose and movement for one frame, to help decide which candidate is the ball. */
 class SceneAnalyzer(private val assets: AssetManager) : AutoCloseable {
@@ -52,11 +58,15 @@ class SceneAnalyzer(private val assets: AssetManager) : AutoCloseable {
       lastPath = image.path
       lastGray = current
       val shift = before?.let { Motion.shift(it, current) } ?: Pair(0, 0)
+      val started = System.nanoTime()
+      val people = engine.detect(bitmap)
+      val poseMs = (System.nanoTime() - started) / 1e6
       return Scene(
-        engine.detect(bitmap),
+        people,
         shift.first.toDouble() / current.width,
         shift.second.toDouble() / current.height,
-        boxes.map { box -> before?.let { Motion.change(it, current, shift, box) } ?: -1.0 }
+        boxes.map { box -> before?.let { Motion.change(it, current, shift, box) } ?: -1.0 },
+        poseMs
       )
     } finally {
       bitmap.recycle()

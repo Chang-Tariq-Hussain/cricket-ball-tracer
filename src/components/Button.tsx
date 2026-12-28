@@ -9,6 +9,8 @@ import { AppText } from './AppText';
 
 interface Props {
   label: string;
+  /** For screen readers, when the visible label repeats on the screen. */
+  accessibilityLabel?: string;
   onPress: () => void;
   icon?: keyof typeof Ionicons.glyphMap;
   variant?: 'primary' | 'secondary' | 'danger';
@@ -16,7 +18,7 @@ interface Props {
   busy?: boolean;
 }
 
-export function Button({ label, onPress, icon, variant = 'primary', disabled, busy }: Props) {
+export function Button({ label, accessibilityLabel, onPress, icon, variant = 'primary', disabled, busy }: Props) {
   const { colors } = useTheme();
   const primary = variant === 'primary';
   const color = primary ? colors.onAccent : variant === 'danger' ? colors.danger : colors.text;
@@ -34,7 +36,7 @@ export function Button({ label, onPress, icon, variant = 'primary', disabled, bu
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={accessibilityLabel ?? label}
       accessibilityState={{ disabled: !!inactive, busy: !!busy }}
       disabled={inactive}
       onPress={onPress}

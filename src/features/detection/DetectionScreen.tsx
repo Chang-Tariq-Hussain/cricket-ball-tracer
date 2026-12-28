@@ -11,9 +11,10 @@ import { Card, InfoRow, Screen } from '@/components/Layout';
 import { ErrorState, LoadingState } from '@/components/StateViews';
 import { clampPosition } from '@/features/frames/frameNavigationService';
 import { analyseDelivery } from '@/features/tracking/delivery';
-import { drawDelivery, STATE_LABELS } from '@/features/tracking/drawing';
-import { compare, type Comparison, type Score } from '@/features/tracking/evaluate';
+import { drawDelivery, labelTrail, STATE_LABELS } from '@/features/tracking/drawing';
 import { median } from '@/features/tracking/space';
+import { matches } from '@/features/validation/metrics';
+import { validationStorage, type VideoMeta } from '@/features/validation/validationStorage';
 import { SeekBar } from '@/features/video-preview/SeekBar';
 import { useServices } from '@/services/AppServices';
 import { spacing } from '@/theme/tokens';
@@ -38,7 +39,14 @@ import { exportDataset } from './exportDataset';
 import { FrameCanvas, type Overlay } from './FrameCanvas';
 import { moveBox, resizeBox } from './geometry';
 
-const THRESHOLDS = [0.1, 0.2, 0.3, 0.5, 0.7].map((value) => ({ value, label: `${Math.round(value * 100)}%` }));
+const PATHS = [
+  { value: 'corrected', label: 'With my corrections' },
+  { value: 'ai', label: 'AI only' },
+] as const;
+const USES = [
+  { value: 'train', label: 'Training or testing' },
+  { value: 'test', label: 'Testing only' },
+] as const;
 const GRIDS: { value: Grid; label: string }[] = [
   { value: 1, label: 'Off' },
   { value: 2, label: '2 × 2 tiles' },
@@ -81,14 +89,14 @@ export function DetectionScreen() {
   const [results, setResults] = useState(new Map<number, FrameResult>());
   const [annotations, setAnnotations] = useState(new Map<number, FrameAnnotation>());
   const [position, setPosition] = useState(0);
-  const [threshold, setThreshold] = useState(0.3);
+  const [path, setPath] = useState<'corrected' | 'ai'>('corrected');
+  const [meta, setMeta] = useState<VideoMeta>({ releaseFrame: null, testOnly: false });
   const [grid, setGrid] = useState<Grid>(1);
   const [ballClass, setBallClass] = useState<LabelClass>('white-ball');
   const [drawing, setDrawing] = useState(false);
   /** A box being placed; it is saved only when confirmed. */
   const [draft, setDraft] = useState<{ box: BoundingBox; replaces: number | null } | null>(null);
   const [debug, setDebug] = useState(false);
-  const [comparison, setComparison] = useState<Comparison | null>(null);
   const [working, setWorking] = useState<'import' | 'frame' | 'export' | null>(null);
 
   const mine = job.projectId === id ? job : null;
@@ -99,17 +107,17 @@ export function DetectionScreen() {
     (async () => {
       const project = await projects.find(id);
       if (!project) throw new Error('This project no longer exists.');
-      const [state, video, info, savedThreshold, savedGrid, labels] = await Promise.all([
+      const [state, video, info, savedMeta, savedGrid, labels] = await Promise.all([
         storage.load(id),
         extraction.readVideo(project.sourceVideoUri),
         detector.model(),
-        settings.getThreshold(),
+        validationStorage.meta(id),
         settings.getGrid(),
         detectionStorage.annotations(id),
       ]);
       if (!current) return;
       setModel(info);
-      setThreshold(savedThreshold);
+      setMeta(savedMeta);
       setGrid(savedGrid);
       setAnnotations(labels);
       // Carry on with the colour last used in this video.
@@ -143,12 +151,12 @@ export function DetectionScreen() {
       ? {
           frames: loaded.frames,
           results,
-          annotations,
+          annotations: path === 'ai' ? undefined : annotations,
           aspect: first.width / first.height,
           view: loaded.project.cameraAngle,
         }
       : null;
-  }, [loaded, results, annotations]);
+  }, [loaded, results, annotations, path]);
   // Worked out once a batch run stops, not after every few frames of it.
   const delivery = useMemo(() => (trackingInput && !running ? analyseDelivery(trackingInput) : null), [trackingInput, running]);
 
@@ -173,6 +181,21 @@ export function DetectionScreen() {
   const go = (next: number) => setPosition(clampPosition(next, frames.length));
   const ball = delivery?.balls[index];
   const nextWithBall = delivery?.balls.findIndex((b, i) => i > index && (b.state === 'confirmed' || b.state === 'uncertain')) ?? -1;
+  /** Frames worth a look: unsure, lost in the middle of the path, or disagreeing with a label. */
+  const needsLook = (i: number) => {
+    const tracked = delivery?.balls[i];
+    if (!delivery || !tracked) return false;
+    const label = annotations.get(frames[i]!.frameIndex);
+    const aspect = frames[i]!.width / frames[i]!.height;
+    if (path === 'ai' && label?.noBall) return tracked.state !== 'lost' && tracked.state !== 'predicted';
+    if (path === 'ai' && label?.boxes.length) {
+      return !(tracked.box && tracked.state !== 'predicted' && matches(tracked.box, label.boxes.map((b) => b.box), aspect));
+    }
+    if (tracked.state === 'uncertain' || tracked.state === 'predicted') return true;
+    const seen = (b: { state: string }) => b.state === 'confirmed' || b.state === 'uncertain';
+    return tracked.state === 'lost' && delivery.balls.slice(0, i).some(seen) && delivery.balls.slice(i + 1).some(seen);
+  };
+  const nextToCheck = frames.findIndex((_, i) => i > index && needsLook(i));
   const sparse = median(frames.slice(1, 40).map((f, i) => f.timestampMs - frames[i]!.timestampMs)) > 45;
   // Normal view offers only the tracked ball; debugging offers every candidate.
   const listed = debug
@@ -195,7 +218,7 @@ export function DetectionScreen() {
     }
   };
 
-  const input = { projectId: id, frames, video, grid };
+  const input = { projectId: id, frames, video, grid, view: project.cameraAngle };
 
   const importModel = () =>
     attempt('import', 'Model not imported', async () => {
@@ -223,7 +246,8 @@ export function DetectionScreen() {
       const all = await projects.list();
       const summary = await exportDataset(all.map((p) => p.id), storage, destination, Date.now());
       const missing = summary.missing ? ` ${summary.missing} skipped because their frames are no longer extracted.` : '';
-      Alert.alert('Export finished', `${summary.images} labelled frame(s) saved.${missing}`);
+      const kept = summary.testVideos ? ` ${summary.testVideos} testing-only video(s) left out.` : '';
+      Alert.alert('Export finished', `${summary.images} labelled frame(s) saved.${missing}${kept}`);
     });
 
   const editing = draft !== null;
@@ -248,6 +272,14 @@ export function DetectionScreen() {
   const drawn = delivery
     ? drawDelivery(delivery, index, frame.timestampMs, result, debug, frame.width / frame.height)
     : { overlays: [], marks: [] };
+  const myTrail = labelTrail(
+    frames.map((f) => annotations.get(f.frameIndex)?.boxes[0]?.box ?? null),
+    index,
+  );
+  const saveMeta = (next: VideoMeta) => {
+    setMeta(next);
+    validationStorage.saveMeta(id, next).catch((cause: unknown) => Alert.alert('Not saved', message(cause)));
+  };
   const overlays: Overlay[] = [
     ...drawn.overlays.filter((o) => !annotation.boxes.some((b) => b.detectionId === o.key)),
     ...annotation.boxes
@@ -262,11 +294,6 @@ export function DetectionScreen() {
       : ball
         ? STATE_LABELS[ball.state]
         : 'Tracking is worked out when detection stops';
-  const rate = (score: Score) =>
-    `found ${score.found}, missed ${score.missed}, false ${score.false}` +
-    (score.precision === null ? '' : `, precision ${percent(score.precision)}`) +
-    (score.recall === null ? '' : `, recall ${percent(score.recall)}`);
-
   return (
     <Screen>
       <Card>
@@ -340,7 +367,7 @@ export function DetectionScreen() {
           uri={frame.localUri!}
           size={frame}
           overlays={overlays}
-          marks={drawn.marks}
+          marks={[...drawn.marks, ...myTrail]}
           draft={draft?.box}
           onMove={(box) => setDraft((d) => d && { ...d, box })}
           onDraw={
@@ -352,6 +379,9 @@ export function DetectionScreen() {
               : undefined
           }
         />
+        {delivery && results.size ? (
+          <Chips label="Path shown (blue: app, green: your labels)" options={PATHS} value={path} onChange={setPath} />
+        ) : null}
         <Chips label="Ball colour (tape ball: white or red)" options={CLASS_OPTIONS} value={ballClass} onChange={setBallClass} />
         {draft ? (
           <>
@@ -433,6 +463,7 @@ export function DetectionScreen() {
               onPress={detectFrame}
             />
             {nextWithBall >= 0 && !editing ? <Button label="Next frame with a ball" variant="secondary" onPress={() => go(nextWithBall)} /> : null}
+            {nextToCheck >= 0 && !editing ? <Button label="Next frame to check" variant="secondary" onPress={() => go(nextToCheck)} /> : null}
             <Button label={debug ? 'Hide debug view' : 'Show all candidates'} variant="secondary" onPress={() => setDebug(!debug)} />
             {annotation.rejected.length && !debug ? (
               <Button label="Undo rejections on this frame" variant="secondary" onPress={() => save({ ...annotation, rejected: [] })} />
@@ -472,40 +503,28 @@ export function DetectionScreen() {
         })}
       </Card>
 
-      {model && results.size ? (
-        <Card>
-          <AppText variant="heading">Compare on your labels</AppText>
-          <AppText tone="muted">
-            Marks the plain detector (most confident box) and the tracker against the frames you labelled. It is only a
-            fair test on videos the model was not trained on.
-          </AppText>
-          <Chips
-            label="Plain detector: minimum confidence"
-            options={THRESHOLDS}
-            value={threshold}
-            onChange={(next) => {
-              setThreshold(next);
-              setComparison(null);
-              settings.setThreshold(next).catch(() => undefined);
-            }}
-          />
-          <Button
-            label="Compare"
-            variant="secondary"
-            disabled={running || !trackingInput}
-            onPress={() => trackingInput && setComparison(compare(trackingInput, threshold))}
-          />
-          {comparison ? (
-            <>
-              <AppText>
-                {comparison.frames} labelled frame(s), {comparison.withoutBall} without a ball.
-              </AppText>
-              <AppText>Plain detector: {rate(comparison.singleFrame)}</AppText>
-              <AppText>With tracking: {rate(comparison.tracking)}</AppText>
-            </>
-          ) : null}
-        </Card>
-      ) : null}
+      <Card>
+        <AppText variant="heading">Validation</AppText>
+        <AppText tone="muted">How well the app does against your labels, the test checklist and speed on this phone.</AppText>
+        <Button
+          label="Open validation report"
+          variant="secondary"
+          disabled={running}
+          onPress={() => router.push({ pathname: '/validate/[id]', params: { id } })}
+        />
+        <Button
+          label={meta.releaseFrame === frame.frameIndex ? 'Unmark release frame' : 'Ball leaves the hand in this frame'}
+          variant="secondary"
+          onPress={() => saveMeta({ ...meta, releaseFrame: meta.releaseFrame === frame.frameIndex ? null : frame.frameIndex })}
+        />
+        <Chips
+          label="Use this video for"
+          options={USES}
+          value={meta.testOnly ? 'test' : 'train'}
+          onChange={(use) => saveMeta({ ...meta, testOnly: use === 'test' })}
+        />
+        {meta.testOnly ? <AppText tone="muted">Left out of exported training data, so it stays a fair test.</AppText> : null}
+      </Card>
 
       <Card>
         <AppText variant="heading">Your labels</AppText>

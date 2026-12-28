@@ -149,7 +149,7 @@ test('export writes images and labels for labelled frames only', async () => {
 
   const destination = new Directory(Paths.document, 'exports');
   destination.create();
-  expect(await exportDataset([id], storage, destination, 1)).toEqual({ images: 2, missing: 1 });
+  expect(await exportDataset([id], storage, destination, 1)).toEqual({ images: 2, missing: 1, testVideos: 0 });
   const root = `${destination.path}/cricket-labels-1`;
   expect(new Directory(root, 'images').list().map((f: { name: string }) => f.name).sort()).toEqual([`${id}__f0.jpg`, `${id}__f1.jpg`]);
   expect(await new File(root, 'labels', `${id}__f1.txt`).text()).toBe('2 0.250000 0.250000 0.500000 0.500000');

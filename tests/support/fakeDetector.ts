@@ -23,6 +23,7 @@ export function fakeDetector() {
       return { latencyMs: 40, objects: fake.objects };
     },
     analyze: async () => fake.scene,
+    memory: async () => ({ usedMb: 200, device: 'Test device', emulator: false }),
     release: async () => {},
   };
   return { fake, detector };

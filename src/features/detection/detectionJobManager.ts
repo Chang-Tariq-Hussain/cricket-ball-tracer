@@ -1,4 +1,8 @@
-import type { Grid, Size } from '@/types/detection';
+import { mean, watchStalls } from '@/features/validation/performance';
+import { snapshot } from '@/features/validation/runs';
+import { validationStorage } from '@/features/validation/validationStorage';
+import type { CameraView } from '@/features/tracking/space';
+import type { FrameResult, Grid, Size } from '@/types/detection';
 import type { FrameRecord } from '@/types/frames';
 
 import type { BallDetectionService } from './ballDetectionService';
@@ -26,6 +30,8 @@ export interface DetectionInput {
   frames: FrameRecord[];
   video: Size;
   grid: Grid;
+  /** Needed to keep a copy of the run for later comparison. */
+  view?: CameraView;
 }
 
 const previousOf = (frames: FrameRecord[], frame: FrameRecord) => frames[frames.indexOf(frame) - 1];
@@ -119,9 +125,14 @@ export class DetectionJobManager {
     let latency = 0;
     let measured = 0;
     this.update({ total: usable.length, done });
+    const started = Date.now();
+    const stopWatching = watchStalls();
+    const times = { detect: [] as number[], scene: [] as number[], pose: [] as number[] };
+    let memory = await this.service.memory();
+    let peak = memory?.usedMb ?? null;
 
     for (let start = 0; start < todo.length && !this.stopRequested; start += BATCH_SIZE) {
-      const results = [];
+      const results: FrameResult[] = [];
       for (const frame of todo.slice(start, start + BATCH_SIZE)) {
         if (this.stopRequested) break;
         try {
@@ -130,6 +141,9 @@ export class DetectionJobManager {
           measured++;
           done++;
           results.push(result);
+          times.detect.push(result.latencyMs);
+          if (result.sceneMs !== undefined) times.scene.push(result.sceneMs);
+          if (result.poseMs !== undefined) times.pose.push(result.poseMs);
         } catch (error) {
           failed++;
           results.push({
@@ -142,13 +156,49 @@ export class DetectionJobManager {
           });
         }
         this.update({ done, failed, msPerFrame: measured ? latency / measured : null });
+        memory = (await this.service.memory()) ?? memory;
+        if (memory) peak = Math.max(peak ?? 0, memory.usedMb);
       }
       if (results.length) await detectionStorage.append(input.projectId, results);
     }
 
+    const totalMs = Date.now() - started;
+    const longestStallMs = stopWatching();
+    if (measured + failed > 0) {
+      // Timings are a record, not a result: failing to save them must not fail the run.
+      await validationStorage
+        .addPerformance(input.projectId, {
+          date: Date.now(),
+          device: memory?.device ?? 'Unknown device',
+          emulator: memory?.emulator ?? false,
+          frames: measured + failed,
+          failures: failed,
+          totalMs,
+          perFrameMs: totalMs / (measured + failed),
+          detectMs: mean(times.detect),
+          poseMs: mean(times.pose),
+          sceneMs: mean(times.scene),
+          peakMemoryMb: peak,
+          longestStallMs,
+        })
+        .catch(() => undefined);
+    }
+    if (done + failed === usable.length) await this.keep(input).catch(() => undefined);
+
     if (done + failed < usable.length) this.update({ status: 'paused' });
     else if (failed) this.update({ status: 'failed', error: `${failed} frame(s) failed.` });
     else this.update({ status: 'completed' });
+  }
+
+  /** Keeps a copy of the finished run, so another model's run cannot overwrite it. */
+  private async keep({ projectId, frames, view, grid }: DetectionInput): Promise<void> {
+    const model = await this.service.model();
+    const usable = frames.filter((f) => f.localUri);
+    const first = usable[0];
+    if (!model || !first || !view) return;
+    const results = await detectionStorage.results(projectId);
+    const input = { frames: usable, results, aspect: first.width / first.height, view, modelId: model.id, modelName: model.name, grid };
+    await validationStorage.saveRun(projectId, snapshot(input, Date.now()).run);
   }
 
   private update(change: Partial<DetectionJob>): void {

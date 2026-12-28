@@ -11,6 +11,7 @@ import { Alert } from 'react-native';
 import RootLayout from '@/app/_layout';
 import Detect from '@/app/detect/[id]';
 import Frames from '@/app/frames/[id]';
+import Validate from '@/app/validate/[id]';
 import Home from '@/app/index';
 import Import from '@/app/import';
 import Prepare from '@/app/prepare';
@@ -72,6 +73,7 @@ const routes = {
   settings: Settings,
   'frames/[id]': Frames,
   'detect/[id]': Detect,
+  'validate/[id]': Validate,
 };
 
 const picker = jest.mocked(ImagePicker.launchImageLibraryAsync);
@@ -247,8 +249,6 @@ test('label a frame by hand, import a model, detect and reject', async () => {
   // The fake object never moves, so tracking rightly refuses it.
   expect(await screen.findByText('Lost: no ball tracked')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Accept 1' })).toBeNull();
-  await press('Compare');
-  expect(screen.getByText(/With tracking: found 0/)).toBeTruthy();
   await press('Show all candidates');
   await press('Accept 1');
   expect(screen.getByText('1 ball(s) labelled on this frame.')).toBeTruthy();
@@ -256,6 +256,21 @@ test('label a frame by hand, import a model, detect and reject', async () => {
   await press('Reject 1');
   expect(screen.getByText(/Rejected/)).toBeTruthy();
   expect(screen.getByText('This frame is not labelled.')).toBeTruthy();
+
+  // Validation: scores from labels only, and no verdict without enough of them.
+  await press('Ball leaves the hand in this frame');
+  await choose('AI only');
+  await press('Open validation report');
+  expect(await screen.findByText(/Detector alone: found 0 of 0/)).toBeTruthy();
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  await press('Show checklist');
+  await press('Pass: Red cricket ball');
+  expect(alert).toHaveBeenLastCalledWith('Not enough to go on', expect.stringContaining('at least 10'));
+  await press('Show detailed metrics');
+  expect(screen.getAllByText('False positives').length).toBeGreaterThan(0);
+  await press('Show timings');
+  expect(screen.getByText('Test device')).toBeTruthy();
+  alert.mockRestore();
 });
 
 test('an unsupported file shows a message and is discarded', async () => {

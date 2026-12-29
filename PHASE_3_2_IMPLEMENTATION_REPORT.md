@@ -81,7 +81,7 @@ remains your fallback (keep a copy; the app holds one model).
 |---|---|
 | App tests (build computer) | 90 of 90 passed |
 | ML script tests | 16 of 16 passed |
-| Android build and emulator | See GitHub Actions for this commit |
+| Android build and emulator tests (GitHub Actions run 52472752492, commit 52c5e9e) | Passed, including the new crop search on an emulator with a general test model |
 | Real footage, phone speed and memory, model comparison | **Not done** |
 
 ## 10. Known limitations

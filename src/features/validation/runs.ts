@@ -16,6 +16,7 @@ export interface RunInput {
   modelId: string;
   modelName: string;
   grid: number;
+  focused?: boolean;
 }
 
 function nearLeg(box: BoundingBox, result: FrameResult, aspect: number): boolean {
@@ -38,6 +39,7 @@ export function snapshot(input: RunInput, createdAt: number): { run: SavedRun; d
     modelName: input.modelName,
     appVersion: APP_VERSION,
     grid: input.grid,
+    focused: input.focused ?? false,
     createdAt,
     releaseMs: delivery.release?.timeMs ?? null,
     frames: frames.flatMap(({ frameIndex }, i) => {
@@ -51,6 +53,7 @@ export function snapshot(input: RunInput, createdAt: number): { run: SavedRun; d
             box: d.box,
             confidence: d.confidence,
             nearLeg: nearLeg(d.box, result, aspect),
+            focused: d.focused ?? false,
           })),
           tracked: ball.state === 'confirmed' || ball.state === 'uncertain' ? ball.box : null,
           state: ball.state,

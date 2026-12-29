@@ -1,5 +1,7 @@
 /** Timings of one batch run on the device it ran on. */
 export interface PerformanceRecord {
+  /** 'focused' is the zoomed-in second search; otherwise a whole-frame run. */
+  kind?: 'focused';
   date: number;
   device: string;
   /** Emulator timings say nothing about a phone. */

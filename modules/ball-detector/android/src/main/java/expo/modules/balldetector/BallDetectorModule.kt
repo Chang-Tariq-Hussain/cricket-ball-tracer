@@ -52,11 +52,11 @@ class BallDetectorModule : Module() {
       }
     }
 
-    AsyncFunction("detect") Coroutine { imageUri: String, minScore: Double, grid: Int ->
+    AsyncFunction("detect") Coroutine { imageUri: String, minScore: Double, grid: Int, area: List<Double> ->
       infer {
         val current = engine ?: throw DetectorException("ERR_NOT_LOADED", "The model is not loaded.")
         val started = SystemClock.elapsedRealtimeNanos()
-        val result = current.detect(file(imageUri), minScore.toFloat(), grid)
+        val result = current.detect(file(imageUri), minScore.toFloat(), grid, area)
         mapOf(
           "latencyMs" to (SystemClock.elapsedRealtimeNanos() - started) / 1e6,
           // Normalised to the frame, so results do not depend on the extraction size.

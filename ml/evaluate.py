@@ -4,6 +4,7 @@ python evaluate.py --model cricket-ball.tflite --data datasets/cricket --split t
 Latency is for THIS computer, not for a phone.
 """
 import argparse
+import csv
 import json
 import time
 from pathlib import Path
@@ -49,6 +50,22 @@ def average_precision(results, total_truths):
     return float(np.sum(np.diff(recall, prepend=0) * precision))
 
 
+# A ball narrower than this share of the image height counts as small.
+SMALL = 0.02
+
+
+def group_report(rows, threshold):
+    """rows: (groups, results, truths). Gives precision and recall per group."""
+    out = {}
+    for name in sorted({g for groups, _, _ in rows for g in groups}):
+        results = [r for groups, found, _ in rows if name in groups for r in found]
+        total = sum(t for groups, _, t in rows if name in groups)
+        precision, recall = precision_recall(results, total, threshold)
+        out[name] = {"balls": total, "precision": precision, "recall": recall,
+                     "ap50": average_precision(results, total)}
+    return out
+
+
 def main() -> None:
     from ai_edge_litert.interpreter import Interpreter
 
@@ -64,6 +81,11 @@ def main() -> None:
     source, sink = runtime.get_input_details()[0], runtime.get_output_details()[0]
     size = int(source["shape"][1])
     results, total, times, false_on_empty, empty = [], 0, [], 0, 0
+    manifest = {}
+    if (args.data / "manifest.csv").exists():
+        with (args.data / "manifest.csv").open(newline="") as handle:
+            manifest = {Path(r["image"]).stem: r for r in csv.DictReader(handle)}
+    grouped = []
     for path in sorted((args.data / f"{args.split}2017").glob("*.jpg")):
         image = Image.open(path)
         boxes, errors = read_labels(args.data / "labels" / args.split / f"{path.stem}.txt")
@@ -78,8 +100,14 @@ def main() -> None:
         output = runtime.get_tensor(sink["index"])
         times.append((time.perf_counter() - started) * 1000)
         predictions = decode(output, scale, image.size, 0.01)
-        results += match(predictions, truths)
+        found = match(predictions, truths)
+        results += found
         total += len(truths)
+        row = manifest.get(path.stem)
+        groups = [f"view: {row['view']}", f"ball: {row['ball']}"] if row else ["not from the app"]
+        if truths and all(t[1][3] - t[1][1] < SMALL * image.height for t in truths):
+            groups.append("small balls")
+        grouped.append((groups, found, len(truths)))
         if not truths:
             empty += 1
             false_on_empty += any(p[0] >= args.threshold for p in predictions)
@@ -92,6 +120,7 @@ def main() -> None:
         "images_without_ball": empty, "images_without_ball_with_false_detection": false_on_empty,
         "median_latency_ms_this_computer": float(np.median(times)),
         "model_megabytes": Path(args.model).stat().st_size / 1e6,
+        "groups": group_report(grouped, args.threshold),
     }, indent=2))
 
 

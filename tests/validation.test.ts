@@ -188,7 +188,7 @@ test('a finished run is kept with its timings, survives a new model, and test vi
   expect(reportText(data)).toContain('Recall: 0%');
   expect(reportText(data)).toContain('White tennis ball, white shoes in the picture: not tested');
   const annotations = [...(await detectionStorage.annotations('v-1')).values()];
-  expect(await exportValidation(out, data, { runs: first, annotations, meta: { ...DEFAULT_META, testOnly: true }, frames }, 2)).toBe(1);
+  expect(await exportValidation(out, data, { id: 'v-1', runs: first, annotations, meta: { ...DEFAULT_META, testOnly: true }, frames }, 2)).toBe(1);
   expect(new Directory(out, 'cricket-validation-2').list().map((f: { name: string }) => f.name).sort()).toEqual(['data.json', 'images', 'labels', 'report.md']);
 });
 

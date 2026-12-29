@@ -1,7 +1,7 @@
 import { File, type Directory } from 'expo-file-system';
 
 import type { FrameStorageService } from '@/features/frames/frameStorageService';
-import { validationStorage } from '@/features/validation/validationStorage';
+import { validationStorage, type VideoMeta } from '@/features/validation/validationStorage';
 import { BALL_CLASSES, type FrameAnnotation } from '@/types/detection';
 
 import { isLabelled } from './annotations';
@@ -17,6 +17,29 @@ export function labelText(annotation: FrameAnnotation): string {
       ].join(' '),
     )
     .join('\n');
+}
+
+export const MANIFEST_HEADER =
+  'image,video,view,ball,frame,time_ms,visible,release_frame,release_x,release_y,class,cx,cy,w,h';
+
+/** One row per labelled ball, or one row saying there is none. */
+export function manifestRows(name: string, video: string, meta: VideoMeta, annotation: FrameAnnotation): string[] {
+  const start = [
+    `${name}.jpg`,
+    video,
+    meta.view,
+    meta.ball,
+    annotation.frameIndex,
+    Math.round(annotation.timestampMs),
+    annotation.boxes.length ? 1 : 0,
+    meta.releaseFrame ?? '',
+    meta.releasePoint?.x.toFixed(6) ?? '',
+    meta.releasePoint?.y.toFixed(6) ?? '',
+  ].join(',');
+  if (!annotation.boxes.length) return [`${start},,,,,`];
+  return labelText(annotation)
+    .split('\n')
+    .map((line) => `${start},${line.split(' ').join(',')}`);
 }
 
 export interface ExportSummary {
@@ -41,10 +64,12 @@ export async function exportDataset(
   const images = root.createDirectory('images');
   const labels = root.createDirectory('labels');
   const summary: ExportSummary = { images: 0, missing: 0, testVideos: 0 };
+  const manifest = [MANIFEST_HEADER];
   for (const id of projectIds) {
     const annotations = [...(await detectionStorage.annotations(id)).values()].filter(isLabelled);
     if (annotations.length === 0) continue;
-    if ((await validationStorage.meta(id)).testOnly) {
+    const meta = await validationStorage.meta(id);
+    if (meta.testOnly) {
       summary.testVideos++;
       continue;
     }
@@ -59,8 +84,10 @@ export async function exportDataset(
       const name = `${id}__f${annotation.frameIndex}`;
       images.createFile(`${name}.jpg`, 'image/jpeg').write(await new File(uri).bytes());
       labels.createFile(`${name}.txt`, 'text/plain').write(labelText(annotation));
+      manifest.push(...manifestRows(name, id, meta, annotation));
       summary.images++;
     }
   }
+  root.createFile('manifest.csv', 'text/csv').write(`${manifest.join('\n')}\n`);
   return summary;
 }

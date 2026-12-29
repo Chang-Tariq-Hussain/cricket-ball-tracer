@@ -47,6 +47,8 @@ export interface DeliveryInput {
   arm?: Arm | 'auto';
   /** Source frame number the user marked as the release. */
   releaseFrame?: number | null;
+  /** Where the user says the release happened, 0..1; used only with releaseFrame. */
+  releasePoint?: { x: number; y: number } | null;
 }
 
 /** The hand is highest at about release, so allow this much before it. */
@@ -123,7 +125,12 @@ export function analyseDelivery(input: DeliveryInput): Delivery {
   if (markedMs !== null) {
     const person = bowler?.sightings.get(marked);
     const hand = person && bowler && point(person, bowler.arm === 'left' ? BODY.leftWrist : BODY.rightWrist, aspect);
-    markedRelease = hand ? { timeMs: markedMs, at: hand, radius: torsoLength(person, aspect) * 0.6 } : null;
+    // The user's point beats the pose; both are areas to favour, not the ball's position.
+    markedRelease = input.releasePoint
+      ? { timeMs: markedMs, at: toSpace(input.releasePoint, aspect), radius: 0.08 }
+      : hand
+        ? { timeMs: markedMs, at: hand, radius: torsoLength(person, aspect) * 0.6 }
+        : null;
   }
 
   const candidates = candidatesFor(input);

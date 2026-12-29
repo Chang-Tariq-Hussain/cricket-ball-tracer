@@ -22,7 +22,8 @@ export interface NativeScene {
 /** Contract of the Kotlin module in modules/ball-detector. */
 export interface NativeBallDetector {
   load(modelUri: string): Promise<{ inputSize: number; classCount: number }>;
-  detect(imageUri: string, minScore: number, grid: number): Promise<{ latencyMs: number; objects: NativeObject[] }>;
+  /** `area` is [x, y, width, height] to search only that part; empty searches the whole frame. */
+  detect(imageUri: string, minScore: number, grid: number, area?: number[]): Promise<{ latencyMs: number; objects: NativeObject[] }>;
   analyze(imageUri: string, previousUri: string | null, boxes: number[][]): Promise<NativeScene>;
   memory(): Promise<{ usedMb: number; device: string; emulator: boolean }>;
   release(): Promise<void>;
@@ -33,7 +34,7 @@ const native = () => (module ??= requireNativeModule<NativeBallDetector>('BallDe
 
 export const nativeBallDetector: NativeBallDetector = {
   load: (uri) => native().load(uri),
-  detect: (uri, minScore, grid) => native().detect(uri, minScore, grid),
+  detect: (uri, minScore, grid, area = []) => native().detect(uri, minScore, grid, area),
   analyze: (uri, previous, boxes) => native().analyze(uri, previous, boxes),
   memory: () => native().memory(),
   release: () => native().release(),

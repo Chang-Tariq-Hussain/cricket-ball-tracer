@@ -6,6 +6,7 @@ import { readJson, writeJson } from '@/services/storage/json';
 import { runKey, type SavedRun } from './metrics';
 import type { PerformanceRecord } from './performance';
 import type { ScenarioResults } from './scenarios';
+import type { BallKind, View } from './videoInfo';
 
 export interface VideoMeta {
   /** The frame in which the ball leaves the hand, marked by the user. */
@@ -15,9 +16,13 @@ export interface VideoMeta {
   /** Taps naming the bowler: source frame number and position, 0..1. Empty means automatic. */
   bowlerPicks: { frameIndex: number; x: number; y: number }[];
   bowlerArm: 'auto' | 'left' | 'right';
+  /** Where the user says the ball left the hand, 0..1. A hint, not the ball's exact centre. */
+  releasePoint: { x: number; y: number } | null;
+  view: View;
+  ball: BallKind;
 }
 
-export const DEFAULT_META: VideoMeta = { releaseFrame: null, testOnly: false, bowlerPicks: [], bowlerArm: 'auto' };
+export const DEFAULT_META: VideoMeta = { releaseFrame: null, testOnly: false, bowlerPicks: [], bowlerArm: 'auto', releasePoint: null, view: 'unknown', ball: 'unknown' };
 
 const MAX_RECORDS = 10;
 

@@ -8,6 +8,8 @@ export interface DetectionRun {
   grid: Grid;
   /** Bumped when stored results gain information, so old runs are redone. */
   version: number;
+  /** The zoomed-in second search has added candidates. */
+  focused?: boolean;
 }
 
 function folder(projectId: string, name: 'detections' | 'annotations'): Directory {
@@ -36,6 +38,11 @@ export const detectionStorage = {
     const directory = folder(projectId, 'detections');
     directory.create({ intermediates: true });
     await writeJson(directory, 'run.json', run);
+  },
+
+  async markFocused(projectId: string): Promise<void> {
+    const run = await this.run(projectId);
+    if (run) await writeJson(folder(projectId, 'detections'), 'run.json', { ...run, focused: true });
   },
 
   async append(projectId: string, results: FrameResult[]): Promise<void> {

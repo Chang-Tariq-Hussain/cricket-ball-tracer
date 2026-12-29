@@ -1,8 +1,8 @@
 import { Directory, File, Paths } from 'expo-file-system';
 
-import type { NativeBallDetector } from '@/services/detector/nativeBallDetector';
+import type { NativeBallDetector, NativeObject } from '@/services/detector/nativeBallDetector';
 import { readJson, writeJson } from '@/services/storage/json';
-import { BALL_CLASSES, type BallClass, type FrameResult, type Grid, type ModelInfo, type Size } from '@/types/detection';
+import { BALL_CLASSES, type BallClass, type BoundingBox, type Detection, type FrameResult, type Grid, type ModelInfo, type Size } from '@/types/detection';
 import type { FrameRecord } from '@/types/frames';
 
 /** Kept low so the confidence slider can be changed without running the model again. */
@@ -21,6 +21,27 @@ export function classesFor(classCount: number): readonly BallClass[] | null {
 /** The video's size turned the same way up as its extracted frames. */
 export function orient(video: Size, frame: Size): Size {
   return video.width > video.height === frame.width > frame.height ? video : { width: video.height, height: video.width };
+}
+
+function toDetection(o: NativeObject, id: string, model: ModelInfo, timestampMs: number, original: Size): Detection {
+  return {
+    id,
+    ballClass: model.classes[o.classIndex] ?? model.classes[0]!,
+    confidence: o.score,
+    box: { x: o.x, y: o.y, width: o.width, height: o.height },
+    centerX: (o.x + o.width / 2) * original.width,
+    centerY: (o.y + o.height / 2) * original.height,
+    timestampMs,
+  };
+}
+
+/** Overlap as a share of the area both boxes cover. */
+export function overlap(a: BoundingBox, b: BoundingBox): number {
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  if (width <= 0 || height <= 0) return 0;
+  const both = width * height;
+  return both / (a.width * a.height + b.width * b.height - both);
 }
 
 /** Owns the one imported model and runs it on extracted frames. */
@@ -101,18 +122,24 @@ export class BallDetectionService {
       status: 'ok',
       error: null,
       latencyMs: output.latencyMs,
-      detections: output.objects.map((o, n) => ({
-        id: `${model.id}-${frame.frameIndex}-${grid}-${n}`,
-        ballClass: model.classes[o.classIndex] ?? model.classes[0]!,
-        confidence: o.score,
-        box: { x: o.x, y: o.y, width: o.width, height: o.height },
-        centerX: (o.x + o.width / 2) * original.width,
-        centerY: (o.y + o.height / 2) * original.height,
-        timestampMs: frame.timestampMs,
-      })),
+      detections: output.objects.map((o, n) =>
+        toDetection(o, `${model.id}-${frame.frameIndex}-${grid}-${n}`, model, frame.timestampMs, original),
+      ),
     };
     await this.addScene(result, frame.localUri, previous?.localUri ?? null);
     return result;
+  }
+
+  /** Searches one part of a frame; boxes are still relative to the whole frame. */
+  async detectArea(frame: FrameRecord, video: Size, area: BoundingBox): Promise<Detection[]> {
+    const model = await this.load();
+    if (!frame.localUri) throw new DetectionError('This frame has no image.');
+    const output = await this.native.detect(frame.localUri, MIN_STORED_SCORE, 1, [area.x, area.y, area.width, area.height]);
+    const original = orient(video, frame);
+    return output.objects.map((o, n) => ({
+      ...toDetection(o, `${model.id}-${frame.frameIndex}-crop-${n}`, model, frame.timestampMs, original),
+      focused: true,
+    }));
   }
 
   /** Body pose and movement help tracking, but detection still counts if they fail. */

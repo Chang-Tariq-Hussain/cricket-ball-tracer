@@ -44,7 +44,8 @@ export function rowLines(row: Row): [string, string][] {
     ['Recall', percent(r.recall)],
     ['F1', percent(r.f1)],
     ['Correct finds', `${c.tp} of ${c.ballFrames}`],
-    ['False positives', `${c.fp} (${c.fpNoBall} with no ball, ${c.fpNearLeg} near knees or feet)`],
+    ['False positives', `${c.fp} (${c.fpNoBall} with no ball, ${c.fpNearLeg} near knees or feet, ${c.fpFixed} on a fixed spot)`],
+    ['Small balls found', `${c.smallTp} of ${c.smallFrames}`],
     ['False negatives', String(c.fn)],
     ['Continuity', percent(r.continuity)],
     ['Interruptions', String(c.interruptions)],
@@ -66,6 +67,8 @@ export interface ReportData {
   scenarios: ScenarioResults;
   performance: PerformanceRecord[];
   trackingMs: number | null;
+  /** Scores by camera view and ball type, across all videos. */
+  groups?: { title: string; row: Row }[];
 }
 
 export function reportText(data: ReportData): string {
@@ -89,6 +92,16 @@ export function reportText(data: ReportData): string {
     lines.push('', `### ${METHOD_LABELS[row.method]} (${row.key}), ${row.counts.frames} frames`);
     lines.push(...rowLines(row).map(([name, value]) => `- ${name}: ${value}`));
   }
+  if (data.groups?.length) {
+    lines.push('', '## By camera view and ball (all videos)', '');
+    for (const { title, row } of data.groups) {
+      const r = rates(row.counts);
+      lines.push(
+        `- ${title}, ${METHOD_LABELS[row.method]} (${row.key}): found ${row.counts.tp} of ${row.counts.ballFrames}, ` +
+          `false ${row.counts.fp}, recall ${percent(r.recall)}, F1 ${percent(r.f1)}`,
+      );
+    }
+  }
   lines.push('', '## Scenarios', '');
   for (const { id, label } of SCENARIOS) {
     const result = data.scenarios[id];
@@ -103,7 +116,7 @@ export function reportText(data: ReportData): string {
   if (!data.performance.length) lines.push('No full detection run recorded.');
   for (const p of data.performance) {
     lines.push(
-      `- ${p.device}${p.emulator ? ' (EMULATOR, not a phone)' : ''}: ${p.frames} frames in ${Math.round(p.totalMs / 1000)} s; ` +
+      `- ${p.kind === 'focused' ? 'Zoomed search on ' : ''}${p.device}${p.emulator ? ' (EMULATOR, not a phone)' : ''}: ${p.frames} frames in ${Math.round(p.totalMs / 1000)} s; ` +
         `per frame ${ms(p.perFrameMs)} (ball ${ms(p.detectMs)}, pose ${ms(p.poseMs)}, pose and motion ${ms(p.sceneMs)}); ` +
         `peak memory ${p.peakMemoryMb === null ? 'not measured' : `${Math.round(p.peakMemoryMb)} MB`}; ` +
         `failures ${p.failures}; longest stall ${p.longestStallMs} ms`,
@@ -117,7 +130,7 @@ export function reportText(data: ReportData): string {
 export async function exportValidation(
   destination: Directory,
   data: ReportData,
-  detail: { runs: SavedRun[]; annotations: FrameAnnotation[]; meta: VideoMeta; frames: FrameRecord[] },
+  detail: { id: string; runs: SavedRun[]; annotations: FrameAnnotation[]; meta: VideoMeta; frames: FrameRecord[] },
   stamp: number,
 ): Promise<number> {
   const root = destination.createDirectory(`cricket-validation-${stamp}`);
@@ -132,8 +145,8 @@ export async function exportValidation(
   for (const annotation of detail.annotations) {
     const uri = byIndex.get(annotation.frameIndex)?.localUri;
     if (!uri || !(annotation.noBall || annotation.boxes.length)) continue;
-    images.createFile(`f${annotation.frameIndex}.jpg`, 'image/jpeg').write(await new File(uri).bytes());
-    labels.createFile(`f${annotation.frameIndex}.txt`, 'text/plain').write(labelText(annotation));
+    images.createFile(`${detail.id}__f${annotation.frameIndex}.jpg`, 'image/jpeg').write(await new File(uri).bytes());
+    labels.createFile(`${detail.id}__f${annotation.frameIndex}.txt`, 'text/plain').write(labelText(annotation));
     count++;
   }
   return count;

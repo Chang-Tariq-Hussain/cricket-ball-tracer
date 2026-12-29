@@ -32,6 +32,8 @@ export interface Detection {
   timestampMs: number;
   /** 0..1: how much these pixels changed since the previous frame; absent if not measured. */
   motion?: number;
+  /** Found by the second, zoomed-in search rather than on the whole frame. */
+  focused?: boolean;
 }
 
 /** One body point, 0..1 of the frame. */

@@ -9,6 +9,7 @@ python dataset.py validate EXPORT [EXPORT ...]
 python dataset.py prepare EXPORT [EXPORT ...] --out datasets/cricket
 """
 import argparse
+import csv
 import json
 import random
 import shutil
@@ -80,6 +81,40 @@ def find_samples(exports):
     return samples, errors
 
 
+# A judgement, not a law: with less than this, a new model is unlikely to tell you much.
+MIN_OWN_BALLS = 300
+MIN_VIDEOS_PER_VIEW = 3
+
+
+def read_manifests(exports):
+    """What the app recorded about each exported image, keyed by image name without extension."""
+    rows = {}
+    for root in map(Path, exports):
+        path = root / "manifest.csv"
+        if path.exists():
+            with path.open(newline="") as handle:
+                for row in csv.DictReader(handle):
+                    rows.setdefault(Path(row["image"]).stem, row)
+    return rows
+
+
+def readiness(samples, manifest):
+    """Plain warnings about what your own labels do not yet cover."""
+    own = [s for s in samples if s[1].stem in manifest]
+    if not own:
+        return ["No app exports with a manifest: your own footage is not in this dataset."]
+    warnings = []
+    balls = sum(len(s[3]) for s in own)
+    if balls < MIN_OWN_BALLS:
+        warnings.append(f"Only {balls} of your own ball boxes; aim for {MIN_OWN_BALLS} or more.")
+    for view in ("bowler-end", "batter-end"):
+        videos = {s[0] for s in own if manifest[s[1].stem]["view"] == view}
+        if len(videos) < MIN_VIDEOS_PER_VIEW:
+            warnings.append(f"{view}: {len(videos)} video(s); at least {MIN_VIDEOS_PER_VIEW} are needed to train "
+                            "on some and test on others.")
+    return warnings
+
+
 def split_videos(videos, seed=0):
     """Whole videos go to one split: neighbouring frames are near-duplicates."""
     ordered = sorted(set(videos))
@@ -90,7 +125,7 @@ def split_videos(videos, seed=0):
     return {v: "val" if i < held else "test" if i < 2 * held else "train" for i, v in enumerate(ordered)}
 
 
-def prepare(samples, out: Path, seed=0):
+def prepare(samples, out: Path, seed=0, manifest=None):
     """Writes the COCO layout YOLOX expects, plus per-split label folders for evaluate.py."""
     assignment = split_videos([s[0] for s in samples], seed)
     if out.exists():
@@ -116,6 +151,15 @@ def prepare(samples, out: Path, seed=0):
                 "bbox": box, "area": box[2] * box[3], "iscrowd": 0,
             })
     (out / "annotations").mkdir()
+    if manifest:
+        kept = {s[1].stem for s in samples}
+        rows = [{**row, "split": assignment[s[0]]} for s in samples if s[1].stem in manifest
+                for row in [manifest[s[1].stem]] if s[1].stem in kept]
+        if rows:
+            with (out / "manifest.csv").open("w", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
     for split, data in coco.items():
         (out / "annotations" / f"instances_{split}2017.json").write_text(json.dumps(data))
     return {s: len(coco[s]["images"]) for s in SPLITS}
@@ -138,10 +182,13 @@ def main() -> None:
     print({name: sum(b[0] == i for b in boxes) for i, name in enumerate(CLASSES)})
     if errors or not samples:
         sys.exit(1)
+    manifest = read_manifests(args.exports)
+    for warning in readiness(samples, manifest):
+        print("NOT ENOUGH YET:", warning)
     if args.command == "prepare":
         if not args.out:
             sys.exit("--out is required")
-        print(prepare(samples, args.out, args.seed))
+        print(prepare(samples, args.out, args.seed, manifest))
 
 
 if __name__ == "__main__":

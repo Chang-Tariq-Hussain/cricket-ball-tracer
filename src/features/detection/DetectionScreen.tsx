@@ -16,6 +16,7 @@ import { drawDelivery, labelTrail, personBoxes, STATE_LABELS } from '@/features/
 import { median } from '@/features/tracking/space';
 import { matches } from '@/features/validation/metrics';
 import { DEFAULT_META, validationStorage, type VideoMeta } from '@/features/validation/validationStorage';
+import { BALLS, classFor, trackingView, VIEWS } from '@/features/validation/videoInfo';
 import { SeekBar } from '@/features/video-preview/SeekBar';
 import { useServices } from '@/services/AppServices';
 import { spacing } from '@/theme/tokens';
@@ -36,6 +37,8 @@ import { formatBytes, formatTimestamp } from '@/utils/format';
 
 import { accept, addBox, emptyAnnotation, isLabelled, markNoBall, reject, removeBox, replaceBox, undo } from './annotations';
 import { detectionStorage } from './detectionStorage';
+import { planSearch } from './focusedSearch';
+import { labelQueue, nextToLabel } from './labelQueue';
 import { exportDataset } from './exportDataset';
 import { FrameCanvas, type Overlay } from './FrameCanvas';
 import { moveBox, resizeBox } from './geometry';
@@ -99,6 +102,8 @@ export function DetectionScreen() {
   const [path, setPath] = useState<'corrected' | 'ai'>('corrected');
   const [meta, setMeta] = useState<VideoMeta>(DEFAULT_META);
   /** Choosing the bowler: null when not choosing, else the tapped point waiting to be confirmed. */
+  const [pointing, setPointing] = useState(false);
+  const [focused, setFocused] = useState<string | null>(null);
   const [picking, setPicking] = useState<{ at: { x: number; y: number } | null } | null>(null);
   const [grid, setGrid] = useState<Grid>(1);
   const [ballClass, setBallClass] = useState<LabelClass>('white-ball');
@@ -106,7 +111,7 @@ export function DetectionScreen() {
   /** A box being placed; it is saved only when confirmed. */
   const [draft, setDraft] = useState<{ box: BoundingBox; replaces: number | null } | null>(null);
   const [debug, setDebug] = useState(false);
-  const [working, setWorking] = useState<'import' | 'frame' | 'export' | null>(null);
+  const [working, setWorking] = useState<'import' | 'frame' | 'export' | 'focus' | null>(null);
 
   const mine = job.projectId === id ? job : null;
   const running = mine?.status === 'running' || mine?.status === 'pausing';
@@ -131,7 +136,7 @@ export function DetectionScreen() {
       setAnnotations(labels);
       // Carry on with the colour last used in this video.
       const used = [...labels.values()].flatMap((a) => a.boxes).pop()?.ballClass;
-      setBallClass(used ?? (project.ballType === 'hard' ? 'red-ball' : 'white-ball'));
+      setBallClass(used ?? classFor(savedMeta.ball) ?? (project.ballType === 'hard' ? 'red-ball' : 'white-ball'));
       setLoaded({ project, frames: (state?.frames ?? []).filter((f) => f.localUri), video });
     })().catch((cause: unknown) => current && setError(message(cause)));
     return () => {
@@ -162,7 +167,7 @@ export function DetectionScreen() {
           results,
           annotations: path === 'ai' ? undefined : annotations,
           aspect: first.width / first.height,
-          view: loaded.project.cameraAngle,
+          view: trackingView(meta.view, loaded.project.cameraAngle),
           // "AI only" leaves out everything the user told the app.
           ...(path === 'ai'
             ? {}
@@ -173,6 +178,7 @@ export function DetectionScreen() {
                 }),
                 arm: meta.bowlerArm,
                 releaseFrame: meta.releaseFrame,
+                releasePoint: meta.releasePoint,
               }),
         }
       : null;
@@ -259,6 +265,15 @@ export function DetectionScreen() {
       await reload();
     });
 
+  const aspect = frame.width / frame.height;
+  const plan = delivery && !running ? planSearch(delivery, frames.map((f) => f.timestampMs), aspect) : [];
+  const searchCloser = () =>
+    attempt('focus', 'Closer search failed', async () => {
+      const done = await detection.focus(input, plan);
+      await reload();
+      setFocused(`${done.added} new candidate(s) from ${done.crops} frame(s) in ${(done.ms / 1000).toFixed(1)} s`);
+    });
+
   const exportLabels = () =>
     attempt('export', 'Export failed', async () => {
       const destination = await Directory.pickDirectoryAsync().catch(() => null);
@@ -319,6 +334,15 @@ export function DetectionScreen() {
       : delivery.identification === 'uncertain'
         ? 'Uncertain: choose the bowler'
         : 'Not identified: choose the bowler';
+  const releaseAt = frames.findIndex((f) => f.frameIndex === meta.releaseFrame);
+  const queue = labelQueue(frames.length, releaseAt < 0 ? null : releaseAt);
+  const labelled = (i: number) => {
+    const a = annotations.get(frames[i]!.frameIndex);
+    return !!a && isLabelled(a);
+  };
+  const labelNext = nextToLabel(queue, index, labelled);
+  const queueDone = queue.filter(labelled).length;
+  const marked = meta.releaseFrame === frame.frameIndex;
   const overlays: Overlay[] = picking ? choosing : [
     ...drawn.overlays.filter((o) => !annotation.boxes.some((b) => b.detectionId === o.key)),
     ...annotation.boxes
@@ -392,6 +416,23 @@ export function DetectionScreen() {
               onPress={() => detection.run(input)}
             />
           )}
+          {results.size && !running ? (
+            <>
+              <Button
+                label="Search closer after release"
+                variant="secondary"
+                busy={working === 'focus'}
+                disabled={detection.busy || working !== null || plan.length === 0}
+                onPress={searchCloser}
+              />
+              <AppText tone="muted">
+                {plan.length
+                  ? `Experimental. Looks again, enlarged, at ${plan.length} frame(s) where the ball is missing or unsure.`
+                  : 'Needs a release or some tracked ball to know where to look.'}
+              </AppText>
+              {focused ? <AppText>{focused}</AppText> : null}
+            </>
+          ) : null}
           {results.size || running ? (
             <Button
               label="Cancel and clear results"
@@ -408,8 +449,27 @@ export function DetectionScreen() {
           uri={frame.localUri!}
           size={frame}
           overlays={overlays}
-          marks={picking ? [] : [...drawn.marks, ...myTrail]}
-          onTap={picking ? (at) => setPicking({ at }) : undefined}
+          marks={
+            picking
+              ? []
+              : [
+                  ...drawn.marks,
+                  ...myTrail,
+                  ...(marked && meta.releasePoint
+                    ? [{ type: 'ring' as const, key: 'my-release', ...meta.releasePoint, radius: 0.03, color: '#30D158' }]
+                    : []),
+                ]
+          }
+          onTap={
+            picking
+              ? (at) => setPicking({ at })
+              : pointing
+                ? (at) => {
+                    saveMeta({ ...meta, releasePoint: at });
+                    setPointing(false);
+                  }
+                : undefined
+          }
           draft={draft?.box}
           onMove={(box) => setDraft((d) => d && { ...d, box })}
           onDraw={
@@ -589,7 +649,37 @@ export function DetectionScreen() {
         <Button
           label={meta.releaseFrame === frame.frameIndex ? 'Unmark release frame' : 'Ball leaves the hand in this frame'}
           variant="secondary"
-          onPress={() => saveMeta({ ...meta, releaseFrame: meta.releaseFrame === frame.frameIndex ? null : frame.frameIndex })}
+          onPress={() => {
+            setPointing(false);
+            saveMeta({ ...meta, releaseFrame: marked ? null : frame.frameIndex, releasePoint: null });
+          }}
+        />
+        {marked ? (
+          <>
+            <Button
+              label={pointing ? 'Cancel release point' : 'Tap the release point'}
+              variant="secondary"
+              onPress={() => {
+                setDrawing(false);
+                setPointing(!pointing);
+              }}
+            />
+            <AppText tone="muted">
+              {pointing
+                ? 'Tap the picture where the ball leaves the hand.'
+                : 'Optional. A rough tap is enough; it guides the search and is not treated as the ball.'}
+            </AppText>
+          </>
+        ) : null}
+        <Chips label="Camera is at" options={VIEWS} value={meta.view} onChange={(view) => saveMeta({ ...meta, view })} />
+        <Chips
+          label="Ball in this video"
+          options={BALLS}
+          value={meta.ball}
+          onChange={(ball) => {
+            saveMeta({ ...meta, ball });
+            setBallClass(classFor(ball) ?? ballClass);
+          }}
         />
         <Chips
           label="Use this video for"
@@ -635,6 +725,11 @@ export function DetectionScreen() {
             ) : null}
           </>
         )}
+        <InfoRow label="Suggested frames labelled" value={`${queueDone} of ${queue.length}`} />
+        {labelNext >= 0 && !editing ? <Button label="Next frame to label" variant="secondary" onPress={() => go(labelNext)} /> : null}
+        <AppText tone="muted">
+          Suggested: every frame just around the release you marked, and every tenth frame elsewhere.
+        </AppText>
         <InfoRow label="Labelled frames in this video" value={String(labelledCount)} />
         <Button
           label="Export training data"

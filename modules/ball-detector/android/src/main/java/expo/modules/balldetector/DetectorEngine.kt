@@ -57,16 +57,29 @@ class DetectorEngine(model: File) : AutoCloseable {
     floats = FloatArray(inputSize * inputSize * 3)
   }
 
-  fun detect(image: File, minScore: Float, grid: Int): ImageResult {
+  /** `area` is [x, y, width, height], 0..1: only that part is searched, enlarged to the model's size. */
+  fun detect(image: File, minScore: Float, grid: Int, area: List<Double> = emptyList()): ImageResult {
     val bitmap = BitmapFactory.decodeFile(image.path)
       ?: throw DetectorException("ERR_IMAGE", "This frame image could not be read.")
     try {
-      val found = Detections.regions(bitmap.width, bitmap.height, grid)
+      val regions = if (area.size == 4) listOf(crop(bitmap, area)) else Detections.regions(bitmap.width, bitmap.height, grid)
+      val found = regions
         .flatMap { run(bitmap, it, minScore) }
       return ImageResult(Detections.suppress(found), bitmap.width, bitmap.height)
     } finally {
       bitmap.recycle()
     }
+  }
+
+  private fun crop(bitmap: Bitmap, area: List<Double>): Region {
+    val left = (area[0] * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+    val top = (area[1] * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+    return Region(
+      left,
+      top,
+      (area[2] * bitmap.width).toInt().coerceIn(1, bitmap.width - left),
+      (area[3] * bitmap.height).toInt().coerceIn(1, bitmap.height - top)
+    )
   }
 
   private fun run(bitmap: Bitmap, region: Region, minScore: Float): List<Detection> {

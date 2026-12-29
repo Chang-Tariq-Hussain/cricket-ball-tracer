@@ -40,6 +40,12 @@ class DetectorEngineTest {
 
       val tiled = engine.detect(image, 0.3f, 2)
       assertTrue(tiled.detections.any { it.classIndex == 16 })
+
+      // Searching only the dog's part of the picture still reports it in whole-picture pixels.
+      val area = listOf(100.0 / result.width, 150.0 / result.height, 300.0 / result.width, 420.0 / result.height)
+      val cropped = engine.detect(image, 0.3f, 1, area)
+      val dog = cropped.detections.first { it.classIndex == 16 }
+      assertTrue("$dog", abs((dog.left + dog.right) / 2 - 229.5f) < 30 && abs((dog.top + dog.bottom) / 2 - 375f) < 30)
     }
   }
 

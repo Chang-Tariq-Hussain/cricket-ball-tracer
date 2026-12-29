@@ -11,6 +11,8 @@ export interface RunCandidate {
   confidence: number;
   /** Beside somebody's knee or ankle, where shoes are. */
   nearLeg?: boolean;
+  /** From the zoomed-in second search. */
+  focused?: boolean;
 }
 
 /** What the app said about one frame, without seeing any label. */
@@ -29,13 +31,18 @@ export interface SavedRun {
   modelName: string;
   appVersion: string;
   grid: number;
+  focused?: boolean;
   createdAt: number;
   frames: RunFrame[];
   releaseMs: number | null;
 }
 
-export const runKey = (run: Pick<SavedRun, 'modelId' | 'modelName' | 'appVersion' | 'grid'>) =>
-  `${run.modelName} #${run.modelId.slice(-4)} · app ${run.appVersion}${run.grid > 1 ? ` · ${run.grid}×${run.grid} tiles` : ''}`;
+export const runKey = (run: Pick<SavedRun, 'modelId' | 'modelName' | 'appVersion' | 'grid' | 'focused'>) =>
+  `${run.modelName} #${run.modelId.slice(-4)} · app ${run.appVersion}${run.grid > 1 ? ` · ${run.grid}×${run.grid} tiles` : ''}` +
+  (run.focused ? ' · zoomed search' : '');
+
+/** A labelled ball smaller than this share of the frame height counts as small. */
+const SMALL = 0.02;
 
 export type Method = 'plain' | 'tracking';
 
@@ -56,6 +63,10 @@ export interface Counts {
   /** False positives on frames the user marked as having no ball. */
   fpNoBall: number;
   fpNearLeg: number;
+  /** False positives on a spot that is proposed again and again, such as a logo. */
+  fpFixed: number;
+  smallFrames: number;
+  smallTp: number;
   /** Ball frames where the detector proposed no box on the ball at all. */
   notProposed: number;
   /** The ball was among the candidates, but another object was chosen. */
@@ -77,6 +88,9 @@ export const emptyCounts = (): Counts => ({
   fn: 0,
   fpNoBall: 0,
   fpNearLeg: 0,
+  fpFixed: 0,
+  smallFrames: 0,
+  smallTp: 0,
   notProposed: 0,
   wrongPick: 0,
   dropped: 0,
@@ -94,8 +108,11 @@ export function matches(said: BoundingBox, truth: BoundingBox[], aspect: number)
 
 function answer(frame: RunFrame, method: Method, threshold: number): BoundingBox | null {
   if (method === 'tracking') return frame.tracked;
+  // "Detector alone" means on the whole frame, without the zoomed-in search.
   let best: RunCandidate | null = null;
-  for (const c of frame.candidates) if (c.confidence >= threshold && (!best || c.confidence > best.confidence)) best = c;
+  for (const c of frame.candidates) {
+    if (!c.focused && c.confidence >= threshold && (!best || c.confidence > best.confidence)) best = c;
+  }
   return best?.box ?? null;
 }
 
@@ -137,6 +154,8 @@ export function score(
       counts.fp++;
       const said = answer(frame, method, threshold)!;
       if (frame.candidates.some((c) => c.nearLeg && matches(c.box, [said], aspect))) counts.fpNearLeg++;
+      const again = run.frames.filter((f) => f.candidates.some((c) => matches(c.box, [said], aspect))).length;
+      if (run.frames.length >= 10 && again >= run.frames.length * 0.4) counts.fpFixed++;
       if (result === 'false') counts.fpNoBall++;
     }
     if (!truth.boxes.length) {
@@ -147,6 +166,9 @@ export function score(
     counts.ballFrames++;
     const proposed = frame.candidates.some((c) => matches(c.box, truth.boxes, aspect));
     if (!proposed) counts.notProposed++;
+    const small = truth.boxes.every((b) => Math.max(b.height, b.width * aspect) < SMALL);
+    if (small) counts.smallFrames++;
+    if (small && found) counts.smallTp++;
     if (found) counts.tp++;
     else {
       counts.fn++;
@@ -194,6 +216,9 @@ export interface VideoData {
   timesMs: ReadonlyMap<number, number>;
   releaseFrame: number | null;
   aspect: number;
+  /** What the user said about the video, used to break the scores down. */
+  view?: string;
+  ball?: string;
 }
 
 export interface Row {
@@ -240,4 +265,13 @@ export function compareRuns(videos: VideoData[], keys: string[], threshold: numb
     }
   }
   return rows;
+}
+
+/** The same comparison done separately for each camera view or ball type. */
+export function breakdown(videos: VideoData[], by: 'view' | 'ball', keys: string[], threshold: number) {
+  const groups = [...new Set(videos.map((v) => v[by] ?? 'unknown'))].sort();
+  return groups.flatMap((group) => {
+    const rows = compareRuns(videos.filter((v) => (v[by] ?? 'unknown') === group), keys, threshold);
+    return rows.filter((r) => r.counts.frames).map((row) => ({ group, row }));
+  });
 }

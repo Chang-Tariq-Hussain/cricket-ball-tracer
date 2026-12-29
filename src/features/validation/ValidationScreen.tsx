@@ -14,12 +14,13 @@ import { spacing } from '@/theme/tokens';
 import type { FrameAnnotation } from '@/types/detection';
 import type { FrameRecord } from '@/types/frames';
 
-import { compareRuns, METHOD_LABELS, rates, runKey, type Row, type SavedRun, type VideoData } from './metrics';
+import { breakdown, compareRuns, METHOD_LABELS, rates, runKey, type Row, type SavedRun, type VideoData } from './metrics';
 import type { PerformanceRecord } from './performance';
 import { exportValidation, METRIC_HELP, ms, percent, rowLines, type ReportData } from './report';
 import { snapshot, truthsFrom } from './runs';
 import { missingEvidence, SCENARIOS, type Evidence, type ScenarioId, type ScenarioResults, type Verdict } from './scenarios';
 import { validationStorage, type VideoMeta } from './validationStorage';
+import { BALLS, trackingView, VIEWS } from './videoInfo';
 
 const THRESHOLDS = [0.1, 0.2, 0.3, 0.5, 0.7].map((value) => ({ value, label: `${Math.round(value * 100)}%` }));
 const SCOPES = [
@@ -77,7 +78,8 @@ export function ValidationScreen() {
             frames,
             results,
             aspect: first.width / first.height,
-            view: project.cameraAngle,
+            view: trackingView(meta.view, project.cameraAngle),
+            focused: run.focused,
             modelId: model.id,
             modelName: model.name,
             grid: run.grid,
@@ -106,6 +108,8 @@ export function ValidationScreen() {
         timesMs: new Map(frames.map((f) => [f.frameIndex, f.timestampMs])),
         releaseFrame: meta.releaseFrame,
         aspect: first ? first.width / first.height : 16 / 9,
+        view: meta.view,
+        ball: meta.ball,
       });
     }
     return found;
@@ -139,6 +143,15 @@ export function ValidationScreen() {
   const keys = video.runs.map(runKey);
   const rows = compareRuns(scope === 'one' ? [video] : videos, keys, threshold);
   const scored = rows.filter((r) => r.counts.frames);
+  const allKeys = [...new Set(videos.flatMap((v) => v.runs.map(runKey)))];
+  const title = (by: 'view' | 'ball', value: string) =>
+    by === 'view'
+      ? `View: ${VIEWS.find((v) => v.value === value)?.label ?? value}`
+      : `Ball: ${BALLS.find((b) => b.value === value)?.label ?? value}`;
+  // One run at a time, so a video missing another run is not dropped from its group.
+  const groups = (['view', 'ball'] as const).flatMap((by) =>
+    allKeys.flatMap((key) => breakdown(videos, by, [key], threshold).map(({ group, row }) => ({ title: title(by, group), row }))),
+  );
   const labelled = video.truths.size;
   const ballFrames = [...video.truths.values()].filter((t) => t.boxes.length).length;
 
@@ -185,6 +198,7 @@ export function ValidationScreen() {
     scenarios,
     performance,
     trackingMs: video.trackingMs,
+    groups,
   });
 
   const exportAll = async () => {
@@ -273,6 +287,16 @@ export function ValidationScreen() {
                 <Button key={runKey(run)} label={`Forget saved results: ${runKey(run)}`} variant="danger" onPress={() => forget(run)} />
               ))
           : null}
+        {open === 'details' && groups.length ? (
+          <View style={styles.block}>
+            <AppText variant="heading">By camera view and ball, all videos</AppText>
+            {groups.map(({ title: name, row }) => (
+              <AppText key={`${name}-${row.key}-${row.method}`} tone="muted">
+                {`${name} · ${METHOD_LABELS[row.method]} · ${row.key}: ${summary(row)}`}
+              </AppText>
+            ))}
+          </View>
+        ) : null}
         {toggle('help', 'what these mean')}
         {open === 'help' ? METRIC_HELP.map(([name, help]) => <AppText key={name}>{`${name}: ${help}`}</AppText>) : null}
       </Card>

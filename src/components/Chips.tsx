@@ -39,6 +39,40 @@ export function Chips<T extends string | number>({ label, options, value, onChan
   );
 }
 
+/** A row of on/off chips. */
+export function Toggles<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: readonly { value: T; label: string }[];
+  value: Record<T, boolean>;
+  onChange: (next: Record<T, boolean>) => void;
+}) {
+  const { colors } = useTheme();
+  return (
+    <View style={styles.group}>
+      <AppText tone="muted">{label}</AppText>
+      <View style={styles.row}>
+        {options.map((option) => (
+          <Pressable
+            key={option.value}
+            accessibilityRole="switch"
+            accessibilityLabel={option.label}
+            accessibilityState={{ checked: value[option.value] }}
+            onPress={() => onChange({ ...value, [option.value]: !value[option.value] })}
+            style={[styles.chip, { borderColor: value[option.value] ? colors.green : colors.border, backgroundColor: colors.surfaceAlt }]}
+          >
+            <AppText tone={value[option.value] ? 'green' : 'muted'}>{option.label}</AppText>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   group: { gap: spacing.xs },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },

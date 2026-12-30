@@ -5,6 +5,8 @@ import { readJson, writeJson } from '@/services/storage/json';
 
 import { runKey, type SavedRun } from './metrics';
 import type { PerformanceRecord } from './performance';
+import type { Calibration } from '@/features/scene/pitch';
+
 import type { ScenarioResults } from './scenarios';
 import type { BallKind, View } from './videoInfo';
 
@@ -20,9 +22,14 @@ export interface VideoMeta {
   releasePoint: { x: number; y: number } | null;
   view: View;
   ball: BallKind;
+  pitch: Calibration | null;
+  /** How many times slower than life the video plays; 0 when not said. */
+  playback: number;
+  /** The frame where the user says the ball bounced, to check the estimate against. */
+  bounceFrame: number | null;
 }
 
-export const DEFAULT_META: VideoMeta = { releaseFrame: null, testOnly: false, bowlerPicks: [], bowlerArm: 'auto', releasePoint: null, view: 'unknown', ball: 'unknown' };
+export const DEFAULT_META: VideoMeta = { releaseFrame: null, testOnly: false, bowlerPicks: [], bowlerArm: 'auto', releasePoint: null, view: 'unknown', ball: 'unknown', pitch: null, playback: 0, bounceFrame: null };
 
 const MAX_RECORDS = 10;
 

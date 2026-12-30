@@ -1,6 +1,7 @@
 import { analyseDelivery, type Delivery } from '@/features/tracking/delivery';
 import { BODY, point, torsoLength } from '@/features/tracking/bowler';
 import { distance, toSpace, type CameraView } from '@/features/tracking/space';
+import type { Calibration } from '@/features/scene/pitch';
 import type { BoundingBox, FrameAnnotation, FrameResult } from '@/types/detection';
 
 import app from '../../../app.json';
@@ -17,6 +18,8 @@ export interface RunInput {
   modelName: string;
   grid: number;
   focused?: boolean;
+  /** Set for a run that uses what the user marked: the pitch and the release. */
+  hints?: { calibration?: Calibration | null; releaseFrame?: number | null; releasePoint?: { x: number; y: number } | null };
 }
 
 function nearLeg(box: BoundingBox, result: FrameResult, aspect: number): boolean {
@@ -33,7 +36,7 @@ function nearLeg(box: BoundingBox, result: FrameResult, aspect: number): boolean
 /** Tracking is run without labels, so it is never marked against its own answers. */
 export function snapshot(input: RunInput, createdAt: number): { run: SavedRun; delivery: Delivery } {
   const { frames, results, aspect, view } = input;
-  const delivery = analyseDelivery({ frames, results, aspect, view });
+  const delivery = analyseDelivery({ frames, results, aspect, view, ...input.hints });
   const run: SavedRun = {
     modelId: input.modelId,
     modelName: input.modelName,
@@ -41,7 +44,9 @@ export function snapshot(input: RunInput, createdAt: number): { run: SavedRun; d
     grid: input.grid,
     focused: input.focused ?? false,
     createdAt,
-    releaseMs: delivery.release?.timeMs ?? null,
+    guided: !!input.hints,
+    // A marked release cannot also be used to score the release estimate.
+    releaseMs: input.hints ? null : (delivery.release?.timeMs ?? null),
     frames: frames.flatMap(({ frameIndex }, i) => {
       const result = results.get(frameIndex);
       if (result?.status !== 'ok') return [];

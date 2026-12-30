@@ -12,7 +12,10 @@ import { ErrorState, LoadingState } from '@/components/StateViews';
 import { clampPosition } from '@/features/frames/frameNavigationService';
 import { analyseDelivery } from '@/features/tracking/delivery';
 import { personAt } from '@/features/tracking/bowler';
-import { drawDelivery, labelTrail, personBoxes, STATE_LABELS } from '@/features/tracking/drawing';
+import { analyseFlight } from '@/features/scene/flight';
+import { CORNERS, pitchFrom, usable } from '@/features/scene/pitch';
+import { drawDelivery, drawScene, labelTrail, personBoxes, SHOW_ALL, STATE_LABELS } from '@/features/tracking/drawing';
+import { contextFor } from '@/features/tracking/delivery';
 import { median } from '@/features/tracking/space';
 import { matches } from '@/features/validation/metrics';
 import { DEFAULT_META, validationStorage, type VideoMeta } from '@/features/validation/validationStorage';
@@ -40,7 +43,8 @@ import { detectionStorage } from './detectionStorage';
 import { planSearch } from './focusedSearch';
 import { labelQueue, nextToLabel } from './labelQueue';
 import { exportDataset } from './exportDataset';
-import { FrameCanvas, type Overlay } from './FrameCanvas';
+import { FrameCanvas, type Mark, type Overlay } from './FrameCanvas';
+import { SetupCard } from './SetupCard';
 import { moveBox, resizeBox } from './geometry';
 
 const RELEASE_SOURCES = { user: 'marked by you', ball: 'from the ball', arm: 'from the arm only' };
@@ -105,6 +109,9 @@ export function DetectionScreen() {
   const [pointing, setPointing] = useState(false);
   const [focused, setFocused] = useState<string | null>(null);
   const [picking, setPicking] = useState<{ at: { x: number; y: number } | null } | null>(null);
+  /** Marking the pitch: the corners tapped so far, or moving one corner. */
+  const [corners, setCorners] = useState<{ x: number; y: number }[] | 'move' | null>(null);
+  const [show, setShow] = useState(SHOW_ALL);
   const [grid, setGrid] = useState<Grid>(1);
   const [ballClass, setBallClass] = useState<LabelClass>('white-ball');
   const [drawing, setDrawing] = useState(false);
@@ -179,12 +186,31 @@ export function DetectionScreen() {
                 arm: meta.bowlerArm,
                 releaseFrame: meta.releaseFrame,
                 releasePoint: meta.releasePoint,
+                calibration: meta.pitch,
               }),
         }
       : null;
   }, [loaded, results, annotations, path, meta]);
   // Worked out once a batch run stops, not after every few frames of it.
   const delivery = useMemo(() => (trackingInput && !running ? analyseDelivery(trackingInput) : null), [trackingInput, running]);
+
+  const camera = useMemo(() => (trackingInput ? contextFor(trackingInput).map((c) => c.camera) : []), [trackingInput]);
+  const flight = useMemo(() => {
+    if (!delivery || !trackingInput || !loaded) return null;
+    const calibration = path === 'ai' ? null : meta.pitch;
+    return analyseFlight({
+      delivery,
+      times: loaded.frames.map((f) => f.timestampMs),
+      camera,
+      aspect: trackingInput.aspect,
+      view: trackingInput.view,
+      calibration,
+      calibrationAt: loaded.frames.findIndex((f) => f.frameIndex === calibration?.frameIndex),
+      playback: meta.playback,
+      markedReleaseMs:
+        path === 'ai' ? null : (loaded.frames.find((f) => f.frameIndex === meta.releaseFrame)?.timestampMs ?? null),
+    });
+  }, [delivery, trackingInput, loaded, camera, path, meta]);
 
   if (error) return <ErrorState title="Detection unavailable" message={error} />;
   if (!loaded) return <LoadingState label="Opening frames…" />;
@@ -201,6 +227,7 @@ export function DetectionScreen() {
 
   const index = clampPosition(position, frames.length);
   const frame = frames[index]!;
+  const aspect = frame.width / frame.height;
   const result = results.get(frame.frameIndex);
   const annotation = annotations.get(frame.frameIndex) ?? emptyAnnotation(frame.frameIndex, frame.timestampMs);
   const labelledCount = [...annotations.values()].filter(isLabelled).length;
@@ -265,7 +292,6 @@ export function DetectionScreen() {
       await reload();
     });
 
-  const aspect = frame.width / frame.height;
   const plan = delivery && !running ? planSearch(delivery, frames.map((f) => f.timestampMs), aspect) : [];
   const searchCloser = () =>
     attempt('focus', 'Closer search failed', async () => {
@@ -305,8 +331,46 @@ export function DetectionScreen() {
   };
 
   const drawn = delivery
-    ? drawDelivery(delivery, index, frame.timestampMs, result, debug, frame.width / frame.height)
+    ? drawDelivery(delivery, index, frame.timestampMs, result, debug, aspect, show)
     : { overlays: [], marks: [] };
+  // The marked corners, carried to this frame by the camera's movement.
+  const calibrationAt = frames.findIndex((f) => f.frameIndex === meta.pitch?.frameIndex);
+  const moved =
+    calibrationAt >= 0 && camera[index]
+      ? { x: camera[index]!.x - camera[calibrationAt]!.x, y: camera[index]!.y - camera[calibrationAt]!.y }
+      : { x: 0, y: 0 };
+  const pitch = meta.pitch && calibrationAt >= 0 ? pitchFrom(meta.pitch, aspect, moved) : null;
+  const scene = drawScene(pitch, flight?.bounce ?? null, frame.timestampMs, aspect, show);
+  const tappedCorners: Mark[] = Array.isArray(corners)
+    ? corners.map((c, i) => ({ type: 'ring', key: `corner-${i}`, ...c, radius: 0.012, color: '#FFFFFF', solid: true }))
+    : [];
+  const stopModes = () => {
+    setDrawing(false);
+    setPointing(false);
+    setPicking(null);
+    setCorners(null);
+  };
+  const tapCorner = (at: { x: number; y: number }) => {
+    if (corners === 'move') {
+      if (!meta.pitch) return;
+      // Stored corners belong to the frame they were marked on.
+      const back = { x: at.x - moved.x / aspect, y: at.y - moved.y };
+      const far = meta.pitch.corners.map((c) => Math.hypot((c.x - back.x) * aspect, c.y - back.y));
+      const nearest = far.indexOf(Math.min(...far));
+      const next = meta.pitch.corners.map((c, i) => (i === nearest ? back : c));
+      if (usable(next)) saveMeta({ ...meta, pitch: { ...meta.pitch, corners: next } });
+      else Alert.alert('Corner not moved', 'Those four points do not go round a pitch.');
+      return;
+    }
+    const next = [...(corners ?? []), at];
+    if (next.length < 4) return setCorners(next);
+    setCorners(null);
+    if (!usable(next)) {
+      return Alert.alert('Pitch not saved', 'Tap the corners in the order shown, going round the pitch.');
+    }
+    saveMeta({ ...meta, pitch: { frameIndex: frame.frameIndex, corners: next, lengthYards: meta.pitch?.lengthYards ?? 0 } });
+    setPath('corrected');
+  };
   const myTrail = labelTrail(
     frames.map((f) => annotations.get(f.frameIndex)?.boxes[0]?.box ?? null),
     index,
@@ -357,7 +421,7 @@ export function DetectionScreen() {
       : ball && delivery?.gateMs != null && frame.timestampMs < delivery.gateMs && !ball.box
         ? 'Before release: the ball is not tracked yet'
         : ball
-          ? STATE_LABELS[ball.state]
+          ? `${STATE_LABELS[ball.state]}${ball.reacquired ? ' (found again after being lost)' : ''}`
         : 'Tracking is worked out when detection stops';
   return (
     <Screen>
@@ -452,7 +516,10 @@ export function DetectionScreen() {
           marks={
             picking
               ? []
-              : [
+              : Array.isArray(corners)
+                ? tappedCorners
+                : [
+                  ...scene.marks,
                   ...drawn.marks,
                   ...myTrail,
                   ...(marked && meta.releasePoint
@@ -461,7 +528,9 @@ export function DetectionScreen() {
                 ]
           }
           onTap={
-            picking
+            corners
+              ? tapCorner
+              : picking
               ? (at) => setPicking({ at })
               : pointing
                 ? (at) => {
@@ -480,6 +549,85 @@ export function DetectionScreen() {
                 }
               : undefined
           }
+        />
+        {corners ? (
+          <>
+            <AppText tone="green">
+              {corners === 'move'
+                ? 'Tap where a corner should be. The nearest corner moves there.'
+                : `Corner ${corners.length + 1} of 4: tap the ${CORNERS[corners.length]!.toLowerCase()}. Zoom in for accuracy.`}
+            </AppText>
+            {corners === 'move' ? null : (
+              <AppText tone="muted">
+                Use the four points where the lines of the stumps (the bowling creases) meet the edges of the pitch. If a
+                point is hidden, tap where it would be.
+              </AppText>
+            )}
+            <Button label={corners === 'move' ? 'Done moving corners' : 'Cancel marking'} variant="secondary" onPress={() => setCorners(null)} />
+          </>
+        ) : (
+          <>
+            <Button
+              label={meta.pitch ? 'Mark the pitch again' : 'Mark the pitch corners'}
+              variant="secondary"
+              disabled={editing}
+              onPress={() => {
+                stopModes();
+                setCorners([]);
+              }}
+            />
+            {meta.pitch ? (
+              <View style={styles.row}>
+                <View style={styles.flex}>
+                  <Button
+                    label="Move a corner"
+                    variant="secondary"
+                    disabled={editing || calibrationAt < 0}
+                    onPress={() => {
+                      stopModes();
+                      setCorners('move');
+                    }}
+                  />
+                </View>
+                <View style={styles.flex}>
+                  <Button label="Remove pitch" variant="secondary" onPress={() => saveMeta({ ...meta, pitch: null })} />
+                </View>
+              </View>
+            ) : null}
+            {meta.pitch && calibrationAt < 0 ? (
+              <AppText tone="danger">The frame the pitch was marked on is no longer extracted. Mark it again.</AppText>
+            ) : null}
+          </>
+        )}
+        <Button
+          label={marked ? 'Unmark release frame' : 'Ball leaves the hand in this frame'}
+          variant="secondary"
+          onPress={() => {
+            setPointing(false);
+            saveMeta({ ...meta, releaseFrame: marked ? null : frame.frameIndex, releasePoint: null });
+          }}
+        />
+        {marked ? (
+          <>
+            <Button
+              label={pointing ? 'Cancel release point' : 'Tap the release point'}
+              variant="secondary"
+              onPress={() => {
+                stopModes();
+                setPointing(!pointing);
+              }}
+            />
+            <AppText tone="muted">
+              {pointing
+                ? 'Tap the picture where the ball leaves the hand.'
+                : 'Optional. A rough tap is enough; it guides the search and is not treated as the ball.'}
+            </AppText>
+          </>
+        ) : null}
+        <Button
+          label={meta.bounceFrame === frame.frameIndex ? 'Unmark bounce frame' : 'Ball bounces in this frame'}
+          variant="secondary"
+          onPress={() => saveMeta({ ...meta, bounceFrame: meta.bounceFrame === frame.frameIndex ? null : frame.frameIndex })}
         />
         {delivery && results.size ? (
           <Chips label="Path shown (blue: app, green: your labels)" options={PATHS} value={path} onChange={setPath} />
@@ -637,6 +785,17 @@ export function DetectionScreen() {
         })}
       </Card>
 
+      <SetupCard
+        meta={meta}
+        onChange={saveMeta}
+        show={show}
+        onShow={setShow}
+        times={frames}
+        delivery={results.size ? delivery : null}
+        flight={results.size ? flight : null}
+        hasResults={results.size > 0}
+      />
+
       <Card>
         <AppText variant="heading">Validation</AppText>
         <AppText tone="muted">How well the app does against your labels, the test checklist and speed on this phone.</AppText>
@@ -646,32 +805,6 @@ export function DetectionScreen() {
           disabled={running}
           onPress={() => router.push({ pathname: '/validate/[id]', params: { id } })}
         />
-        <Button
-          label={meta.releaseFrame === frame.frameIndex ? 'Unmark release frame' : 'Ball leaves the hand in this frame'}
-          variant="secondary"
-          onPress={() => {
-            setPointing(false);
-            saveMeta({ ...meta, releaseFrame: marked ? null : frame.frameIndex, releasePoint: null });
-          }}
-        />
-        {marked ? (
-          <>
-            <Button
-              label={pointing ? 'Cancel release point' : 'Tap the release point'}
-              variant="secondary"
-              onPress={() => {
-                setDrawing(false);
-                setPointing(!pointing);
-              }}
-            />
-            <AppText tone="muted">
-              {pointing
-                ? 'Tap the picture where the ball leaves the hand.'
-                : 'Optional. A rough tap is enough; it guides the search and is not treated as the ball.'}
-            </AppText>
-          </>
-        ) : null}
-        <Chips label="Camera is at" options={VIEWS} value={meta.view} onChange={(view) => saveMeta({ ...meta, view })} />
         <Chips
           label="Ball in this video"
           options={BALLS}

@@ -1,9 +1,10 @@
 /** Puts pose, release and ball tracking together into one answer per frame. */
+import { inside, pitchFrom, playArea, target, type Calibration } from '@/features/scene/pitch';
 import type { BoundingBox, FrameAnnotation, FrameResult } from '@/types/detection';
 
 import { BODY, findBowler, point, torsoLength, type Arm, type Bowler, type Identification, type Pick, type Sighting } from './bowler';
 import { distance, toSpace, type CameraView, type Point } from './space';
-import { track, type Candidate, type FrameContext, type Release, type Track } from './tracker';
+import { track, type Candidate, type FrameContext, type Release, type ScenePrior, type Track } from './tracker';
 
 /** Frames after the last sighting for which a position is still guessed. */
 const PREDICT_AHEAD = 3;
@@ -17,6 +18,8 @@ export interface Ball {
   detectionId: string | null;
   confidence: number | null;
   manual: boolean;
+  /** Seen again after frames where it was missing. */
+  reacquired?: boolean;
 }
 
 export interface ReleaseEstimate extends Release {
@@ -49,7 +52,11 @@ export interface DeliveryInput {
   releaseFrame?: number | null;
   /** Where the user says the release happened, 0..1; used only with releaseFrame. */
   releasePoint?: { x: number; y: number } | null;
+  /** The pitch as marked by the user; a hint for choosing between paths. */
+  calibration?: Calibration | null;
 }
+
+type Only<T, K extends keyof T> = { [P in K]: T[P] };
 
 /** The hand is highest at about release, so allow this much before it. */
 const BEFORE_TOP_MS = 100;
@@ -78,7 +85,7 @@ function candidatesFor({ frames, results, annotations, aspect }: DeliveryInput):
   });
 }
 
-function contextFor({ frames, results, aspect }: DeliveryInput): FrameContext[] {
+export function contextFor({ frames, results, aspect }: Only<DeliveryInput, 'frames' | 'results' | 'aspect'>): FrameContext[] {
   let camera: Point = { x: 0, y: 0 };
   return frames.map(({ frameIndex }) => {
     const result = results.get(frameIndex);
@@ -92,6 +99,24 @@ function contextFor({ frames, results, aspect }: DeliveryInput): FrameContext[] 
     });
     return { camera, legs };
   });
+}
+
+/** The marked pitch, moved along with the camera into every frame. */
+function sceneFor({ frames, aspect, calibration }: DeliveryInput, context: FrameContext[]): ScenePrior | null {
+  if (!calibration) return null;
+  const at = frames.findIndex((f) => f.frameIndex === calibration.frameIndex);
+  const pitch = at >= 0 ? pitchFrom(calibration, aspect) : null;
+  if (!pitch) return null;
+  const area = playArea(pitch);
+  const goal = target(pitch);
+  const moved = (frame: number) => ({
+    x: context[frame]!.camera.x - context[at]!.camera.x,
+    y: context[frame]!.camera.y - context[at]!.camera.y,
+  });
+  return {
+    inPlay: (p, frame) => inside(area, { x: p.x - moved(frame).x, y: p.y - moved(frame).y }),
+    heading: (release, frame) => goal && { x: goal.x + moved(frame).x - release.x, y: goal.y + moved(frame).y - release.y },
+  };
 }
 
 /** The first tracked sighting near the bowling hand, around the swing. */
@@ -136,6 +161,7 @@ export function analyseDelivery(input: DeliveryInput): Delivery {
   const candidates = candidatesFor(input);
   const context = contextFor(input);
   const after = (ms: number) => candidates.filter((c) => c.manual || c.timeMs >= ms);
+  const scene = sceneFor(input, context);
 
   /*
    * The ball is only tracked from release on, when the release can be trusted:
@@ -144,9 +170,9 @@ export function analyseDelivery(input: DeliveryInput): Delivery {
    * searched, so a wrong or missing bowler never stops ball detection.
    */
   let gateMs: number | null = markedMs ?? (bowler?.manual && top ? top.timeMs - BEFORE_TOP_MS : null);
-  let tracks = track(gateMs === null ? candidates : after(gateMs), context, view, markedRelease ?? fromArm);
+  let tracks = track(gateMs === null ? candidates : after(gateMs), context, view, markedRelease ?? fromArm, scene);
   if (gateMs === null && top && fromArm && ballLeaving(tracks, top)) {
-    const later = track(after(top.timeMs - BEFORE_TOP_MS), context, view, fromArm);
+    const later = track(after(top.timeMs - BEFORE_TOP_MS), context, view, fromArm, scene);
     if (later.length) {
       gateMs = top.timeMs - BEFORE_TOP_MS;
       tracks = later;
@@ -190,6 +216,16 @@ export function analyseDelivery(input: DeliveryInput): Delivery {
       }
     });
   }
+  // Say when the ball has been picked up again after going missing.
+  let seenBefore = false;
+  let missing = 0;
+  balls.forEach((ball, i) => {
+    if (ball.state === 'confirmed' || ball.state === 'uncertain') {
+      if (seenBefore && missing) balls[i] = { ...ball, reacquired: true };
+      seenBefore = true;
+      missing = 0;
+    } else missing++;
+  });
   // Extrapolate a little past the end of each track, after all sightings are placed.
   for (const t of tracks) {
     const [before, last] = [t.points[t.points.length - 2], t.points[t.points.length - 1]!];

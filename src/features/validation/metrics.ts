@@ -32,14 +32,17 @@ export interface SavedRun {
   appVersion: string;
   grid: number;
   focused?: boolean;
+  /** Tracking was told the pitch or release the user marked. */
+  guided?: boolean;
   createdAt: number;
   frames: RunFrame[];
   releaseMs: number | null;
 }
 
-export const runKey = (run: Pick<SavedRun, 'modelId' | 'modelName' | 'appVersion' | 'grid' | 'focused'>) =>
+export const runKey = (run: Pick<SavedRun, 'modelId' | 'modelName' | 'appVersion' | 'grid' | 'focused' | 'guided'>) =>
   `${run.modelName} #${run.modelId.slice(-4)} · app ${run.appVersion}${run.grid > 1 ? ` · ${run.grid}×${run.grid} tiles` : ''}` +
-  (run.focused ? ' · zoomed search' : '');
+  (run.focused ? ' · zoomed search' : '') +
+  (run.guided ? ' · with your pitch and release' : '');
 
 /** A labelled ball smaller than this share of the frame height counts as small. */
 const SMALL = 0.02;
@@ -77,6 +80,10 @@ export interface Counts {
   pairs: number;
   keptPairs: number;
   interruptions: number;
+  /** Neighbouring ball frames where a correct find was followed by another object. */
+  switches: number;
+  /** Times it was found again after being missed. */
+  recoveries: number;
   longestStretch: number;
 }
 
@@ -97,6 +104,8 @@ export const emptyCounts = (): Counts => ({
   pairs: 0,
   keptPairs: 0,
   interruptions: 0,
+  switches: 0,
+  recoveries: 0,
   longestStretch: 0,
 });
 
@@ -138,6 +147,7 @@ export function score(
   const frames = new Map(run.frames.map((f) => [f.frameIndex, f]));
   /** Whether the previous frame showed the ball, and whether it was found then. */
   let previous: boolean | null = null;
+  let lost = false;
   let stretch = 0;
   for (const frameIndex of order) {
     const truth = truths.get(frameIndex);
@@ -181,7 +191,10 @@ export function score(
       counts.pairs++;
       if (previous && found) counts.keptPairs++;
       if (previous && !found) counts.interruptions++;
+      if (previous && result === 'wrong') counts.switches++;
     }
+    if (found && lost) counts.recoveries++;
+    lost = !found && (lost || previous === true);
     stretch = found ? stretch + 1 : 0;
     counts.longestStretch = Math.max(counts.longestStretch, stretch);
     previous = found;

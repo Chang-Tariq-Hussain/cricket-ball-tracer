@@ -88,6 +88,27 @@ export function ValidationScreen() {
         );
         trackingMs = Date.now() - started;
         current = runKey(made.run);
+        // The same detections tracked again with the marked pitch and release, to compare.
+        if ((meta.pitch || meta.releaseFrame !== null) && made.run.frames.length === frames.length) {
+          const guided = snapshot(
+            {
+              frames,
+              results,
+              aspect: first.width / first.height,
+              view: trackingView(meta.view, project.cameraAngle),
+              focused: run.focused,
+              modelId: model.id,
+              modelName: model.name,
+              grid: run.grid,
+              hints: { calibration: meta.pitch, releaseFrame: meta.releaseFrame, releasePoint: meta.releasePoint },
+            },
+            Date.now(),
+          );
+          await validationStorage.saveRun(project.id, guided.run);
+        } else if (made.run.frames.length === frames.length) {
+          // Nothing is marked any more, so an older comparison no longer applies.
+          await validationStorage.removeRun(project.id, runKey({ ...made.run, guided: true }));
+        }
         // A part-finished run must not replace a finished copy.
         if (made.run.frames.length === frames.length) await validationStorage.saveRun(project.id, made.run);
         else unsaved = made.run;

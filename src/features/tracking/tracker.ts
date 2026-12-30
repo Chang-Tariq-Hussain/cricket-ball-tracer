@@ -32,6 +32,33 @@ export interface Release {
   radius: number;
 }
 
+/**
+ * What is known about the scene, used only to choose between paths. A path is
+ * never discarded for being outside the pitch or heading the wrong way.
+ */
+export interface ScenePrior {
+  inPlay(at: Point, frame: number): boolean;
+  /** Which way a delivery should set off from the release, or null. */
+  heading(release: Point, frame: number): Point | null;
+}
+
+export function sceneWeight(points: Candidate[], scene: ScenePrior | null, release: Release | null): number {
+  if (!scene) return 1;
+  const outside = points.filter((p) => !scene.inPlay(p.at, p.frame)).length / points.length;
+  let weight = 1 - 0.6 * outside;
+  // The first part of a path that begins around the release.
+  const early = release ? points.filter((p) => p.timeMs >= release.timeMs - 100 && p.timeMs <= release.timeMs + 350) : [];
+  const first = early[0];
+  const last = early[early.length - 1];
+  if (first && last && first !== last) {
+    const way = scene.heading(release!.at, first.frame);
+    const moved = { x: last.at.x - first.at.x, y: last.at.y - first.at.y };
+    const length = Math.hypot(moved.x, moved.y) * (way ? Math.hypot(way.x, way.y) : 0);
+    if (way && length > 0.002) weight *= 1 + (0.3 * (moved.x * way.x + moved.y * way.y)) / length;
+  }
+  return weight;
+}
+
 export interface Track {
   points: Candidate[];
   score: number;
@@ -194,6 +221,7 @@ export function track(
   context: FrameContext[],
   view: CameraView,
   release: Release | null = null,
+  scene: ScenePrior | null = null,
 ): Track[] {
   const skip = fixtures(candidates, context, view);
   const byFrame: Candidate[][] = context.map(() => []);
@@ -202,7 +230,8 @@ export function track(
   byFrame.forEach((list) => list.splice(PER_FRAME));
 
   const covered = new Set<string>();
-  const built: { points: Candidate[]; score: number }[] = [];
+  const built: { points: Candidate[]; score: number; rank: number }[] = [];
+  const add = (points: Candidate[], score: number) => built.push({ points, score, rank: score * sceneWeight(points, scene, release) });
   byFrame.forEach((list, f) => {
     for (const first of list) {
       for (let g = f + 1; g <= f + 3 && g < byFrame.length; g++) {
@@ -216,18 +245,18 @@ export function track(
           extend(points, byFrame, -1);
           for (let i = 1; i < points.length; i++) covered.add(`${points[i - 1]!.id}>${points[i]!.id}`);
           const score = scoreTrack(points, context, view, release);
-          if (score > 0) built.push({ points, score });
+          if (score > 0) add(points, score);
         }
       }
     }
   });
   // A frame the user marked is a track on its own if nothing connects to it.
-  for (const c of candidates) if (c.manual) built.push({ points: [c], score: scoreTrack([c], context, view, release) });
+  for (const c of candidates) if (c.manual) add([c], scoreTrack([c], context, view, release));
 
-  built.sort((a, b) => b.score - a.score);
+  built.sort((a, b) => b.rank - a.rank);
   const overlaps = (a: Candidate[], b: Candidate[]) => a[0]!.frame <= b[b.length - 1]!.frame && b[0]!.frame <= a[a.length - 1]!.frame;
   const chosen: Track[] = [];
-  for (const { points, score } of built) {
+  for (const { points, score, rank } of built) {
     if (score < 1 || chosen.some((t) => overlaps(t.points, points))) continue;
     // A rival is a different path over the same time, not a shorter piece of this one.
     const rival = built.find(
@@ -237,8 +266,8 @@ export function track(
     const manual = points.some((p) => p.manual);
     chosen.push({
       points,
-      score,
-      uncertain: !manual && (points.length < 5 || confidence < 0.2 || (rival?.score ?? 0) > score * 0.7),
+      score: rank,
+      uncertain: !manual && (points.length < 5 || confidence < 0.2 || (rival?.rank ?? 0) > rank * 0.7),
     });
   }
   return chosen;

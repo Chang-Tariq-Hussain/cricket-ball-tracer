@@ -71,6 +71,13 @@ Open a project, extract frames (choose **Original** size for labelling), then **
 
 Extract **Every frame**, then **Detect all frames**. The app estimates who is bowling and where the ball was released, and follows the candidate that moves like a ball. **Show all candidates** shows everything it considered. **Compare on your labels** measures it against frames you marked. The pose model (MoveNet MultiPose, Apache 2.0) is downloaded during the build. See [the Phase 3.1 report](PHASE_3_1_IMPLEMENTATION_REPORT.md) for limits: it has not been tested on real footage.
 
+### Pitch, bounce and speed (experimental)
+
+`src/features/scene/` holds the pitch the user marks (four taps), the bounce finder and the speed estimate. The
+marked pitch only helps choose between ball paths; it never discards a ball. Speed is shown only with a marked
+pitch and length, a marked release frame, an observed bounce and the video speed. Nothing finds the pitch
+automatically. Tested against a simulated camera only; see `PHASE_3_3_IMPLEMENTATION_REPORT.md`.
+
 ### Model format
 
 A `.tflite` file with float32 input `[1, S, S, 3]` (RGB, 0 to 255) and float32 output `[1, N, 5 + C]`, where C is 3 (tennis, red, white) or 1. Exact preprocessing is in [`ml/contract.py`](ml/contract.py). Other class counts are refused.

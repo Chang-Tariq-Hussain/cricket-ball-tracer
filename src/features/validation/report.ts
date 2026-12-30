@@ -49,6 +49,8 @@ export function rowLines(row: Row): [string, string][] {
     ['False negatives', String(c.fn)],
     ['Continuity', percent(r.continuity)],
     ['Interruptions', String(c.interruptions)],
+    ['Switches to another object', String(c.switches)],
+    ['Found again after a loss', String(c.recoveries)],
     ['Longest unbroken stretch', `${c.longestStretch} frame(s)`],
     ['Wrong pick', String(c.wrongPick)],
     ['Seen but not reported', String(c.dropped)],

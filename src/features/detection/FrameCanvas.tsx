@@ -26,7 +26,7 @@ export interface Overlay {
 export type Mark =
   | { type: 'dot'; key: string; x: number; y: number; color: string; hollow?: boolean }
   | { type: 'line'; key: string; from: { x: number; y: number }; to: { x: number; y: number }; color: string }
-  | { type: 'ring'; key: string; x: number; y: number; radius: number; color: string };
+  | { type: 'ring'; key: string; x: number; y: number; radius: number; color: string; solid?: boolean };
 
 interface Props {
   uri: string;
@@ -162,7 +162,7 @@ export function FrameCanvas({ uri, size, overlays, marks = [], draft = null, onM
                   height: radius * 2,
                   borderRadius: radius,
                   borderWidth: hollow ? 1.5 / zoom : 0,
-                  borderStyle: mark.type === 'ring' ? 'dashed' : 'solid',
+                  borderStyle: mark.type === 'ring' && !mark.solid ? 'dashed' : 'solid',
                   borderColor: mark.color,
                   backgroundColor: hollow ? 'transparent' : mark.color,
                 }}

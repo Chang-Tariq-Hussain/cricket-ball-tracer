@@ -259,9 +259,31 @@ test('label a frame by hand, import a model, detect and reject', async () => {
 
   // Validation: scores from labels only, and no verdict without enough of them.
   await press('Ball leaves the hand in this frame');
+
+  // Marking the pitch: four taps, in order round the pitch.
+  expect(screen.getByText('Speed unavailable – camera calibration required.')).toBeTruthy();
+  const tap = async (x: number, y: number) => {
+    await touch('responderGrant', x, y);
+    await touch('responderRelease', x, y);
+  };
+  await press('Mark the pitch corners');
+  expect(screen.getByText(/Corner 1 of 4/)).toBeTruthy();
+  for (const [x, y] of [[60, 120], [70, 180], [340, 180], [330, 120]] as const) await tap(x, y);
+  expect(screen.getByText('Marked by you')).toBeTruthy();
+  await choose('22 yd');
+  expect(screen.getByText('Speed unavailable – no bounce was seen clearly enough.')).toBeTruthy();
+  await choose('Normal');
+  await press('Move a corner');
+  await tap(65, 125);
+  await press('Done moving corners');
+  await fireEvent.press(screen.getByRole('switch', { name: 'Pitch lines' }));
+  expect(screen.getByRole('switch', { name: 'Pitch lines' }).props.accessibilityState.checked).toBe(false);
+  await press('Remove pitch');
+  expect(screen.getByText('Not marked')).toBeTruthy();
   await choose('AI only');
   await press('Open validation report');
-  expect(await screen.findByText(/Detector alone: found 0 of 0/)).toBeTruthy();
+  // Once as tracked blind, once with what was marked.
+  expect((await screen.findAllByText(/Detector alone: found 0 of 0/)).length).toBeGreaterThan(0);
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   await press('Show checklist');
   await press('Pass: Red cricket ball');

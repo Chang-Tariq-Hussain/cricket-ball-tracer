@@ -161,4 +161,5 @@ show, and retrain the detector. Then speed, ideally with some speed-gun readings
 
 ## Build
 
-Pending.
+GitHub Actions run 52907131280 (commit `cce8b98`): APK build and emulator tests both succeeded. The APK artifact is
+`cricket-ball-tracer-apk`. The emulator tests cover the native code, not the new screens.

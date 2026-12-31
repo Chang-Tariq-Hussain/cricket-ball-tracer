@@ -8,11 +8,13 @@ import { radius, spacing } from '@/theme/tokens';
 import { AppText } from './AppText';
 
 /** Scrolling screen body. The navigation header already covers the top inset. */
-export function Screen({ children, footer }: { children: ReactNode; footer?: ReactNode }) {
+export function Screen({ children, header, footer }: { children: ReactNode; header?: ReactNode; footer?: ReactNode }) {
   const { colors } = useTheme();
   return (
     <SafeAreaView edges={['bottom', 'left', 'right']} style={[styles.flex, { backgroundColor: colors.background }]}>
-      <ScrollView contentContainerStyle={styles.content}>{children}</ScrollView>
+      {/* Stays in view while the rest scrolls; a sibling of the list, not nested in it. */}
+      {header}
+      <ScrollView style={styles.flex} contentContainerStyle={styles.content}>{children}</ScrollView>
       {footer ? <View style={[styles.footer, { borderTopColor: colors.border }]}>{footer}</View> : null}
     </SafeAreaView>
   );

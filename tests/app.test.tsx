@@ -252,6 +252,15 @@ test('label a frame by hand, import a model, detect and reject', async () => {
   await press('Show all candidates');
   await press('Accept 1');
   expect(screen.getByText('1 ball(s) labelled on this frame.')).toBeTruthy();
+  // The correction belongs to its frame: gone on the next one, back on return.
+  const counter = () => screen.getByText(/^Frame \d of 5$/).props.children as string;
+  const here = counter();
+  await press('Next frame');
+  expect(counter()).not.toBe(here);
+  expect(screen.queryByText('1 ball(s) labelled on this frame.')).toBeNull();
+  await press('Previous frame');
+  expect(counter()).toBe(here);
+  expect(screen.getByText('1 ball(s) labelled on this frame.')).toBeTruthy();
   await press('Undo 1');
   await press('Reject 1');
   expect(screen.getByText(/Rejected/)).toBeTruthy();
@@ -278,6 +287,33 @@ test('label a frame by hand, import a model, detect and reject', async () => {
   await press('Done moving corners');
   await fireEvent.press(screen.getByRole('switch', { name: 'Pitch lines' }));
   expect(screen.getByRole('switch', { name: 'Pitch lines' }).props.accessibilityState.checked).toBe(false);
+  // The picture and its navigation are outside the scrolling part, so both stay in view.
+  const insideScroll = (node: ReturnType<typeof screen.getByTestId>) => {
+    for (let at = node.parent; at; at = at.parent) if (String(at.type).includes('ScrollView')) return true;
+    return false;
+  };
+  expect(insideScroll(screen.getByTestId('frame-review'))).toBe(false);
+  expect(insideScroll(screen.getByRole('button', { name: 'Draw a ball box' }))).toBe(false);
+  expect(insideScroll(screen.getByRole('button', { name: 'Mark the pitch again' }))).toBe(true);
+
+  // A label stays with its frame, and a half-marked pitch does not carry over to another.
+  const where = () => screen.getByText(/^Frame \d of 5$/).props.children as string;
+  const labelledHere = () => screen.queryByText('1 ball(s) labelled on this frame.') !== null;
+  const start_ = where();
+  const had = labelledHere();
+  await press('Mark the pitch again');
+  await tap(60, 120);
+  expect(screen.getByText(/Corner 2 of 4/)).toBeTruthy();
+  const forward = !screen.getByRole('button', { name: 'Next frame' }).props.accessibilityState.disabled;
+  await press(forward ? 'Next frame' : 'Previous frame');
+  expect(where()).not.toBe(start_);
+  expect(screen.getByText(/Corner 1 of 4/)).toBeTruthy();
+  await press(forward ? 'Previous frame' : 'Next frame');
+  expect(where()).toBe(start_);
+  expect(labelledHere()).toBe(had);
+  await press('Cancel marking');
+  expect(screen.getByText('Marked by you')).toBeTruthy();
+
   // The delivery summary and its export.
   expect(screen.getByText(/^Release: Manually corrected/)).toBeTruthy();
   const saved = jest.spyOn(Alert, 'alert').mockImplementation(() => {});

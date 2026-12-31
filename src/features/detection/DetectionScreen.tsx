@@ -2,7 +2,8 @@ import { File, Directory } from 'expo-file-system';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { Alert, StyleSheet, View } from 'react-native';
+import { Alert, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppText } from '@/components/AppText';
 import { Button } from '@/components/Button';
@@ -43,7 +44,9 @@ import { detectionStorage } from './detectionStorage';
 import { planSearch } from './focusedSearch';
 import { labelQueue, nextToLabel } from './labelQueue';
 import { exportDataset } from './exportDataset';
-import { FrameCanvas, type Mark, type Overlay } from './FrameCanvas';
+import { type Mark, type Overlay } from './FrameCanvas';
+import { FrameReview } from './FrameReview';
+import { canPin, reviewSpace } from './reviewLayout';
 import { SetupCard } from './SetupCard';
 import { moveBox, resizeBox } from './geometry';
 
@@ -94,6 +97,8 @@ interface Loaded {
 
 export function DetectionScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  const window = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const { projects, frames: storage, extraction, detector, detection, settings } = useServices();
   const job = useSyncExternalStore(detection.subscribe, detection.getSnapshot);
 
@@ -204,7 +209,16 @@ export function DetectionScreen() {
   const result = results.get(frame.frameIndex);
   const annotation = annotations.get(frame.frameIndex) ?? emptyAnnotation(frame.frameIndex, frame.timestampMs);
   const labelledCount = [...annotations.values()].filter(isLabelled).length;
-  const go = (next: number) => setPosition(clampPosition(next, frames.length));
+  const go = (next: number) => {
+    // A box being placed belongs to the frame it was started on.
+    if (draft) return;
+    const to = clampPosition(next, frames.length);
+    if (to === index) return;
+    // So do a half-marked pitch and a tapped person.
+    setCorners((c) => (Array.isArray(c) ? [] : c));
+    setPicking((p) => p && { at: null });
+    setPosition(to);
+  };
   const ball = delivery?.balls[index];
   const nextWithBall = delivery?.balls.findIndex((b, i) => i > index && (b.state === 'confirmed' || b.state === 'uncertain')) ?? -1;
   /** Frames worth a look: unsure, lost in the middle of the path, or disagreeing with a label. */
@@ -416,8 +430,269 @@ export function DetectionScreen() {
         : ball
           ? `${ball.manual ? CORRECTED_LABEL : STATE_LABELS[ball.state]}${ball.reacquired ? ' (found again after being lost)' : ''}`
         : 'Tracking is worked out when detection stops';
-  return (
-    <Screen>
+  const instruction = draft
+    ? 'Drag the picture to move the yellow box, then confirm.'
+    : corners === 'move'
+      ? 'Tap where a corner should be. The nearest corner moves there.'
+      : corners
+        ? `Corner ${corners.length + 1} of 4: tap the ${CORNERS[corners.length]!.toLowerCase()}. Hidden points: tap where they would be.`
+        : picking
+          ? tapped
+            ? 'Confirm below if this is the bowler.'
+            : 'Tap the bowler in the picture.'
+          : pointing
+            ? 'Tap the picture where the ball leaves the hand.'
+            : drawing
+              ? 'Drag across the ball to draw a box.'
+              : null;
+  const pinned = canPin(window.height, insets);
+  const review = (
+    <FrameReview
+      pinned={pinned}
+      space={reviewSpace(window, insets)}
+      index={index}
+      count={frames.length}
+      time={formatTimestamp(frame.timestampMs)}
+      status={model ? status : null}
+      confidence={ball?.box && !ball.manual && ball.confidence !== null ? percent(ball.confidence) : null}
+      instruction={instruction}
+      editing={editing}
+      drawing={drawing}
+      onGo={go}
+      onDraw={() => {
+        const next = !drawing;
+        stopModes();
+        setDrawing(next);
+      }}
+      onConfirm={confirm}
+      onDiscard={() => setDraft(null)}
+      canvas={{
+        uri: frame.localUri!,
+        size: frame,
+        overlays,
+        marks: picking
+          ? []
+          : Array.isArray(corners)
+            ? tappedCorners
+            : [
+                ...scene.marks,
+                ...drawn.marks,
+                ...myTrail,
+                ...(marked && meta.releasePoint
+                  ? [{ type: 'ring' as const, key: 'my-release', ...meta.releasePoint, radius: 0.03, color: '#30D158' }]
+                  : []),
+              ],
+        onTap: corners
+          ? tapCorner
+          : picking
+            ? (at) => setPicking({ at })
+            : pointing
+              ? (at) => {
+                  saveMeta({ ...meta, releasePoint: at });
+                  setPointing(false);
+                }
+              : undefined,
+        draft: draft?.box,
+        onMove: (box) => setDraft((d) => d && { ...d, box }),
+        onDraw: drawing
+          ? (box) => {
+              setDraft({ box, replaces: null });
+              setDrawing(false);
+            }
+          : undefined,
+      }}
+    />
+  );
+  const frameTools = (
+    <>
+      <Card>
+        {corners ? (
+          <Button label={corners === 'move' ? 'Done moving corners' : 'Cancel marking'} variant="secondary" onPress={() => setCorners(null)} />
+        ) : (
+          <>
+            <Button
+              label={meta.pitch ? 'Mark the pitch again' : 'Mark the pitch corners'}
+              variant="secondary"
+              disabled={editing}
+              onPress={() => {
+                stopModes();
+                setCorners([]);
+              }}
+            />
+            {meta.pitch ? (
+              <View style={styles.row}>
+                <View style={styles.flex}>
+                  <Button
+                    label="Move a corner"
+                    variant="secondary"
+                    disabled={editing || calibrationAt < 0}
+                    onPress={() => {
+                      stopModes();
+                      setCorners('move');
+                    }}
+                  />
+                </View>
+                <View style={styles.flex}>
+                  <Button label="Remove pitch" variant="secondary" onPress={() => saveMeta({ ...meta, pitch: null })} />
+                </View>
+              </View>
+            ) : null}
+            {meta.pitch && calibrationAt < 0 ? (
+              <AppText tone="danger">The frame the pitch was marked on is no longer extracted. Mark it again.</AppText>
+            ) : null}
+          </>
+        )}
+        <Button
+          label={marked ? 'Unmark release frame' : 'Ball leaves the hand in this frame'}
+          variant="secondary"
+          onPress={() => {
+            setPointing(false);
+            saveMeta({ ...meta, releaseFrame: marked ? null : frame.frameIndex, releasePoint: null });
+          }}
+        />
+        {marked ? (
+          <Button
+            label={pointing ? 'Cancel release point' : 'Tap the release point'}
+            variant="secondary"
+            onPress={() => {
+              stopModes();
+              setPointing(!pointing);
+            }}
+          />
+        ) : null}
+        <Button
+          label={meta.bounceFrame === frame.frameIndex ? 'Unmark bounce frame' : 'Ball bounces in this frame'}
+          variant="secondary"
+          onPress={() => saveMeta({ ...meta, bounceFrame: meta.bounceFrame === frame.frameIndex ? null : frame.frameIndex })}
+        />
+        {delivery && results.size ? (
+          <Chips label="Path shown (blue: app, green: your labels)" options={PATHS} value={path} onChange={setPath} />
+        ) : null}
+        <Chips label="Ball colour (tape ball: white or red)" options={CLASS_OPTIONS} value={ballClass} onChange={setBallClass} />
+        {draft ? (
+          <>
+            <View style={styles.row}>
+              {NUDGES.map((n) => (
+                <View key={n.label} style={styles.flex}>
+                  <Button label={n.label} variant="secondary" onPress={() => move(n.dx, n.dy)} />
+                </View>
+              ))}
+            </View>
+            {[SIZES.slice(0, 2), SIZES.slice(2)].map((pair) => (
+              <View key={pair[0]!.label} style={styles.row}>
+                {pair.map((change) => (
+                  <View key={change.label} style={styles.flex}>
+                    <Button label={change.label} variant="secondary" onPress={() => resize(change.dw, change.dh)} />
+                  </View>
+                ))}
+              </View>
+            ))}
+          </>
+        ) : null}
+        {model ? (
+          <>
+            {delivery && results.size ? (
+              <>
+                <InfoRow label="Bowler" value={bowlerText} />
+                <InfoRow
+                  label="Release"
+                  value={
+                    delivery.release
+                      ? `about ${formatTimestamp(delivery.release.timeMs)}, ${RELEASE_SOURCES[delivery.release.source]}`
+                      : 'Not established'
+                  }
+                />
+              </>
+            ) : null}
+            {delivery && results.size ? (
+              picking ? (
+                <>
+                  {tapped ? <Button label="Confirm bowler" onPress={confirmBowler} /> : null}
+                  <Button label="Cancel choosing" variant="secondary" onPress={() => setPicking(null)} />
+                </>
+              ) : (
+                <>
+                  <Button
+                    label="Choose the bowler"
+                    variant="secondary"
+                    disabled={editing || !result?.people?.length}
+                    onPress={() => {
+                      setDrawing(false);
+                      setPicking({ at: null });
+                    }}
+                  />
+                  {meta.bowlerPicks.length ? (
+                    <>
+                      <Chips label="Bowling arm" options={ARMS} value={meta.bowlerArm} onChange={(bowlerArm) => saveMeta({ ...meta, bowlerArm })} />
+                      <Button
+                        label="Clear my bowler choice"
+                        variant="secondary"
+                        onPress={() => saveMeta({ ...meta, bowlerPicks: [], bowlerArm: 'auto' })}
+                      />
+                    </>
+                  ) : null}
+                  {delivery.gateMs === null ? (
+                    <AppText tone="muted">
+                      The release is not certain, so the ball is searched for in every frame. Choose the bowler, or mark the release
+                      frame below, to start the trail at release.
+                    </AppText>
+                  ) : null}
+                </>
+              )
+            ) : null}
+            {sparse ? <AppText tone="danger">These frames are far apart. For tracking, extract “Every frame” again.</AppText> : null}
+            {result?.sceneError ? <AppText tone="danger">Body pose failed on this frame: {result.sceneError}</AppText> : null}
+            <Button
+              label="Detect this frame"
+              variant="secondary"
+              busy={working === 'frame'}
+              disabled={detection.busy || working !== null}
+              onPress={detectFrame}
+            />
+            {nextWithBall >= 0 && !editing ? <Button label="Next frame with a ball" variant="secondary" onPress={() => go(nextWithBall)} /> : null}
+            {nextToCheck >= 0 && !editing ? <Button label="Next frame to check" variant="secondary" onPress={() => go(nextToCheck)} /> : null}
+            <Button label={debug ? 'Hide debug view' : 'Show all candidates'} variant="secondary" onPress={() => setDebug(!debug)} />
+            {annotation.rejected.length && !debug ? (
+              <Button label="Undo rejections on this frame" variant="secondary" onPress={() => save({ ...annotation, rejected: [] })} />
+            ) : null}
+          </>
+        ) : null}
+        {(editing ? [] : listed).map((d, n) => {
+          const decision = annotation.boxes.some((b) => b.detectionId === d.id)
+            ? 'Accepted'
+            : annotation.rejected.includes(d.id)
+              ? 'Rejected'
+              : null;
+          return (
+            <View key={d.id} style={styles.detection}>
+              <AppText>
+                {`${n + 1}. ${BALL_CLASS_LABELS[d.ballClass]} ${percent(d.confidence)} at x ${Math.round(d.centerX)}, y ${Math.round(d.centerY)}`}
+                {decision ? ` · ${decision}` : ''}
+              </AppText>
+              <View style={styles.row}>
+                {decision ? (
+                  <View style={styles.flex}>
+                    <Button label={`Undo ${n + 1}`} variant="secondary" onPress={() => save(undo(annotation, d.id))} />
+                  </View>
+                ) : (
+                  <>
+                    <View style={styles.flex}>
+                      <Button label={`Accept ${n + 1}`} variant="secondary" onPress={() => save(accept(annotation, d, ballClass))} />
+                    </View>
+                    <View style={styles.flex}>
+                      <Button label={`Reject ${n + 1}`} variant="secondary" onPress={() => save(reject(annotation, d.id))} />
+                    </View>
+                  </>
+                )}
+              </View>
+            </View>
+          );
+        })}
+      </Card>
+    </>
+  );
+  const detectionCards = (
+    <>
       <Card>
         <AppText variant="heading">Model</AppText>
         {model ? (
@@ -505,283 +780,14 @@ export function DetectionScreen() {
           ) : null}
         </Card>
       ) : null}
-
-      <Card>
-        <FrameCanvas
-          uri={frame.localUri!}
-          size={frame}
-          overlays={overlays}
-          marks={
-            picking
-              ? []
-              : Array.isArray(corners)
-                ? tappedCorners
-                : [
-                  ...scene.marks,
-                  ...drawn.marks,
-                  ...myTrail,
-                  ...(marked && meta.releasePoint
-                    ? [{ type: 'ring' as const, key: 'my-release', ...meta.releasePoint, radius: 0.03, color: '#30D158' }]
-                    : []),
-                ]
-          }
-          onTap={
-            corners
-              ? tapCorner
-              : picking
-              ? (at) => setPicking({ at })
-              : pointing
-                ? (at) => {
-                    saveMeta({ ...meta, releasePoint: at });
-                    setPointing(false);
-                  }
-                : undefined
-          }
-          draft={draft?.box}
-          onMove={(box) => setDraft((d) => d && { ...d, box })}
-          onDraw={
-            drawing
-              ? (box) => {
-                  setDraft({ box, replaces: null });
-                  setDrawing(false);
-                }
-              : undefined
-          }
-        />
-        {corners ? (
-          <>
-            <AppText tone="green">
-              {corners === 'move'
-                ? 'Tap where a corner should be. The nearest corner moves there.'
-                : `Corner ${corners.length + 1} of 4: tap the ${CORNERS[corners.length]!.toLowerCase()}. Zoom in for accuracy.`}
-            </AppText>
-            {corners === 'move' ? null : (
-              <AppText tone="muted">
-                Use the four points where the lines of the stumps (the bowling creases) meet the edges of the pitch. If a
-                point is hidden, tap where it would be.
-              </AppText>
-            )}
-            <Button label={corners === 'move' ? 'Done moving corners' : 'Cancel marking'} variant="secondary" onPress={() => setCorners(null)} />
-          </>
-        ) : (
-          <>
-            <Button
-              label={meta.pitch ? 'Mark the pitch again' : 'Mark the pitch corners'}
-              variant="secondary"
-              disabled={editing}
-              onPress={() => {
-                stopModes();
-                setCorners([]);
-              }}
-            />
-            {meta.pitch ? (
-              <View style={styles.row}>
-                <View style={styles.flex}>
-                  <Button
-                    label="Move a corner"
-                    variant="secondary"
-                    disabled={editing || calibrationAt < 0}
-                    onPress={() => {
-                      stopModes();
-                      setCorners('move');
-                    }}
-                  />
-                </View>
-                <View style={styles.flex}>
-                  <Button label="Remove pitch" variant="secondary" onPress={() => saveMeta({ ...meta, pitch: null })} />
-                </View>
-              </View>
-            ) : null}
-            {meta.pitch && calibrationAt < 0 ? (
-              <AppText tone="danger">The frame the pitch was marked on is no longer extracted. Mark it again.</AppText>
-            ) : null}
-          </>
-        )}
-        <Button
-          label={marked ? 'Unmark release frame' : 'Ball leaves the hand in this frame'}
-          variant="secondary"
-          onPress={() => {
-            setPointing(false);
-            saveMeta({ ...meta, releaseFrame: marked ? null : frame.frameIndex, releasePoint: null });
-          }}
-        />
-        {marked ? (
-          <>
-            <Button
-              label={pointing ? 'Cancel release point' : 'Tap the release point'}
-              variant="secondary"
-              onPress={() => {
-                stopModes();
-                setPointing(!pointing);
-              }}
-            />
-            <AppText tone="muted">
-              {pointing
-                ? 'Tap the picture where the ball leaves the hand.'
-                : 'Optional. A rough tap is enough; it guides the search and is not treated as the ball.'}
-            </AppText>
-          </>
-        ) : null}
-        <Button
-          label={meta.bounceFrame === frame.frameIndex ? 'Unmark bounce frame' : 'Ball bounces in this frame'}
-          variant="secondary"
-          onPress={() => saveMeta({ ...meta, bounceFrame: meta.bounceFrame === frame.frameIndex ? null : frame.frameIndex })}
-        />
-        {delivery && results.size ? (
-          <Chips label="Path shown (blue: app, green: your labels)" options={PATHS} value={path} onChange={setPath} />
-        ) : null}
-        <Chips label="Ball colour (tape ball: white or red)" options={CLASS_OPTIONS} value={ballClass} onChange={setBallClass} />
-        {draft ? (
-          <>
-            <AppText tone="green">Drag anywhere on the picture to move the yellow box. Confirm when it fits the ball.</AppText>
-            <View style={styles.row}>
-              {NUDGES.map((n) => (
-                <View key={n.label} style={styles.flex}>
-                  <Button label={n.label} variant="secondary" onPress={() => move(n.dx, n.dy)} />
-                </View>
-              ))}
-            </View>
-            {[SIZES.slice(0, 2), SIZES.slice(2)].map((pair) => (
-              <View key={pair[0]!.label} style={styles.row}>
-                {pair.map((change) => (
-                  <View key={change.label} style={styles.flex}>
-                    <Button label={change.label} variant="secondary" onPress={() => resize(change.dw, change.dh)} />
-                  </View>
-                ))}
-              </View>
-            ))}
-            <Button label="Confirm box" onPress={confirm} />
-            <Button label="Discard box" variant="secondary" onPress={() => setDraft(null)} />
-          </>
-        ) : (
-          <>
-            <Button label={drawing ? 'Stop drawing' : 'Draw a ball box'} onPress={() => setDrawing(!drawing)} />
-            {drawing ? <AppText tone="green">Drag across the ball. You can move and resize the box before confirming.</AppText> : null}
-          </>
-        )}
-        <View style={styles.row}>
-          <View style={styles.flex}>
-            <Button label="Previous frame" variant="secondary" disabled={editing || index === 0} onPress={() => go(index - 1)} />
-          </View>
-          <View style={styles.flex}>
-            <Button label="Next frame" variant="secondary" disabled={editing || index === frames.length - 1} onPress={() => go(index + 1)} />
-          </View>
-        </View>
-        {frames.length > 1 && !editing ? (
-          <SeekBar
-            label="Frame timeline"
-            position={index}
-            duration={frames.length - 1}
-            onSeek={go}
-            describe={(value) => `Frame ${clampPosition(value, frames.length) + 1} of ${frames.length}`}
-          />
-        ) : null}
-        <InfoRow label="Frame" value={`${index + 1} of ${frames.length}`} />
-        <InfoRow label="Timestamp" value={formatTimestamp(frame.timestampMs)} />
-        {model ? (
-          <>
-            <AppText>{status}</AppText>
-            {delivery && results.size ? (
-              <>
-                <InfoRow label="Bowler" value={bowlerText} />
-                <InfoRow
-                  label="Release"
-                  value={
-                    delivery.release
-                      ? `about ${formatTimestamp(delivery.release.timeMs)}, ${RELEASE_SOURCES[delivery.release.source]}`
-                      : 'Not established'
-                  }
-                />
-              </>
-            ) : null}
-            {delivery && results.size ? (
-              picking ? (
-                <>
-                  <AppText tone="green">
-                    {tapped ? 'Confirm if the highlighted person is the bowler. The choice applies from this frame on.' : 'Tap the bowler in the picture.'}
-                  </AppText>
-                  {tapped ? <Button label="Confirm bowler" onPress={confirmBowler} /> : null}
-                  <Button label="Cancel choosing" variant="secondary" onPress={() => setPicking(null)} />
-                </>
-              ) : (
-                <>
-                  <Button
-                    label="Choose the bowler"
-                    variant="secondary"
-                    disabled={editing || !result?.people?.length}
-                    onPress={() => {
-                      setDrawing(false);
-                      setPicking({ at: null });
-                    }}
-                  />
-                  {meta.bowlerPicks.length ? (
-                    <>
-                      <Chips label="Bowling arm" options={ARMS} value={meta.bowlerArm} onChange={(bowlerArm) => saveMeta({ ...meta, bowlerArm })} />
-                      <Button
-                        label="Clear my bowler choice"
-                        variant="secondary"
-                        onPress={() => saveMeta({ ...meta, bowlerPicks: [], bowlerArm: 'auto' })}
-                      />
-                    </>
-                  ) : null}
-                  {delivery.gateMs === null ? (
-                    <AppText tone="muted">
-                      The release is not certain, so the ball is searched for in every frame. Choose the bowler, or mark the release
-                      frame below, to start the trail at release.
-                    </AppText>
-                  ) : null}
-                </>
-              )
-            ) : null}
-            {sparse ? <AppText tone="danger">These frames are far apart. For tracking, extract “Every frame” again.</AppText> : null}
-            {result?.sceneError ? <AppText tone="danger">Body pose failed on this frame: {result.sceneError}</AppText> : null}
-            <Button
-              label="Detect this frame"
-              variant="secondary"
-              busy={working === 'frame'}
-              disabled={detection.busy || working !== null}
-              onPress={detectFrame}
-            />
-            {nextWithBall >= 0 && !editing ? <Button label="Next frame with a ball" variant="secondary" onPress={() => go(nextWithBall)} /> : null}
-            {nextToCheck >= 0 && !editing ? <Button label="Next frame to check" variant="secondary" onPress={() => go(nextToCheck)} /> : null}
-            <Button label={debug ? 'Hide debug view' : 'Show all candidates'} variant="secondary" onPress={() => setDebug(!debug)} />
-            {annotation.rejected.length && !debug ? (
-              <Button label="Undo rejections on this frame" variant="secondary" onPress={() => save({ ...annotation, rejected: [] })} />
-            ) : null}
-          </>
-        ) : null}
-        {(editing ? [] : listed).map((d, n) => {
-          const decision = annotation.boxes.some((b) => b.detectionId === d.id)
-            ? 'Accepted'
-            : annotation.rejected.includes(d.id)
-              ? 'Rejected'
-              : null;
-          return (
-            <View key={d.id} style={styles.detection}>
-              <AppText>
-                {`${n + 1}. ${BALL_CLASS_LABELS[d.ballClass]} ${percent(d.confidence)} at x ${Math.round(d.centerX)}, y ${Math.round(d.centerY)}`}
-                {decision ? ` · ${decision}` : ''}
-              </AppText>
-              <View style={styles.row}>
-                {decision ? (
-                  <View style={styles.flex}>
-                    <Button label={`Undo ${n + 1}`} variant="secondary" onPress={() => save(undo(annotation, d.id))} />
-                  </View>
-                ) : (
-                  <>
-                    <View style={styles.flex}>
-                      <Button label={`Accept ${n + 1}`} variant="secondary" onPress={() => save(accept(annotation, d, ballClass))} />
-                    </View>
-                    <View style={styles.flex}>
-                      <Button label={`Reject ${n + 1}`} variant="secondary" onPress={() => save(reject(annotation, d.id))} />
-                    </View>
-                  </>
-                )}
-              </View>
-            </View>
-          );
-        })}
-      </Card>
+    </>
+  );
+  return (
+    <Screen header={pinned ? review : null}>
+      {pinned ? null : review}
+      {/* Before the first run, detection comes first; afterwards, the tools for the frame on screen. */}
+      {results.size ? frameTools : detectionCards}
+      {results.size ? detectionCards : frameTools}
 
       <SetupCard
         meta={meta}

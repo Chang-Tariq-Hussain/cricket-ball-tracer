@@ -1,8 +1,7 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
 
 import { AppText } from '@/components/AppText';
-import { Chips } from '@/components/Chips';
 import { useTheme } from '@/theme/ThemeProvider';
 import { radius, spacing } from '@/theme/tokens';
 import type { BoundingBox, Size } from '@/types/detection';
@@ -12,7 +11,7 @@ import { boxBetween, contain, moveBox, toImage, type Point } from './geometry';
 const DRAFT_COLOR = '#FFD60A';
 const BOWLER_COLOR = '#FF9F0A';
 const PERSON_COLOR = '#BF5AF2';
-const ZOOM = [1, 2, 4, 8].map((value) => ({ value, label: `${value}×` }));
+const ZOOMS = [1, 2, 4, 8];
 
 export interface Overlay {
   key: string;
@@ -40,10 +39,14 @@ interface Props {
   onDraw?: (box: BoundingBox) => void;
   /** When set, a tap (not a drag) reports the touched point of the picture, 0..1. */
   onTap?: (at: Point) => void;
+  /** Height of the picture area; the frame keeps its shape inside it. */
+  height: number;
+  /** Controls placed under the picture, given the zoom so it can sit among them. */
+  renderBar: (zoom: number, nextZoom: () => void) => ReactNode;
 }
 
 /** A frame with boxes over it, zoomable so a small ball can be boxed accurately. */
-export function FrameCanvas({ uri, size, overlays, marks = [], draft = null, onMove, onDraw, onTap }: Props) {
+export function FrameCanvas({ uri, size, overlays, marks = [], draft = null, onMove, onDraw, onTap, height, renderBar }: Props) {
   const { colors } = useTheme();
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -69,7 +72,7 @@ export function FrameCanvas({ uri, size, overlays, marks = [], draft = null, onM
     <View style={styles.wrap}>
       <View
         testID="frame-canvas"
-        style={[styles.frame, { aspectRatio: size.width && size.height ? size.width / size.height : 16 / 9 }]}
+        style={[styles.frame, { height }]}
         onLayout={(event) => setView(event.nativeEvent.layout)}
         onStartShouldSetResponder={() => !!draft || !!onDraw || !!onTap || zoom > 1}
         onResponderTerminationRequest={() => false}
@@ -210,29 +213,25 @@ export function FrameCanvas({ uri, size, overlays, marks = [], draft = null, onM
           })}
         </View>
       </View>
-      <Chips
-        label="Zoom"
-        options={ZOOM}
-        value={zoom}
-        onChange={(next) => {
-          setZoom(next);
-          // Zooming while placing a box keeps the box in view.
-          setOffset((o) =>
-            draft
-              ? {
-                  x: limit((view.width / 2 - rect.left - (draft.x + draft.width / 2) * rect.width) * next, view.width, next),
-                  y: limit((view.height / 2 - rect.top - (draft.y + draft.height / 2) * rect.height) * next, view.height, next),
-                }
-              : { x: limit(o.x, view.width, next), y: limit(o.y, view.height, next) },
-          );
-        }}
-      />
+      {renderBar(zoom, () => {
+        const next = ZOOMS[(ZOOMS.indexOf(zoom) + 1) % ZOOMS.length]!;
+        setZoom(next);
+        // Zooming while placing a box keeps the box in view.
+        setOffset((o) =>
+          draft
+            ? {
+                x: limit((view.width / 2 - rect.left - (draft.x + draft.width / 2) * rect.width) * next, view.width, next),
+                y: limit((view.height / 2 - rect.top - (draft.y + draft.height / 2) * rect.height) * next, view.height, next),
+              }
+            : { x: limit(o.x, view.width, next), y: limit(o.y, view.height, next) },
+        );
+      })}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { gap: spacing.sm },
-  frame: { width: '100%', maxHeight: 420, backgroundColor: '#000', borderRadius: radius.md, overflow: 'hidden' },
+  wrap: { gap: spacing.xs },
+  frame: { width: '100%', backgroundColor: '#000', borderRadius: radius.md, overflow: 'hidden' },
   tag: { position: 'absolute', left: 0, width: 160, backgroundColor: 'rgba(0,0,0,0.6)' },
 });

@@ -61,7 +61,8 @@ look and touch comfort still need your eyes. Overlays follow the selected frame 
 
 ## Build
 
-Pending.
+GitHub Actions run 52915672453 (commit `d5fc0a0`): APK build and emulator tests both succeeded. The APK artifact is
+`cricket-ball-tracer-apk`. The emulator tests cover the native code and do not look at this screen.
 
 ## Remaining limitations
 

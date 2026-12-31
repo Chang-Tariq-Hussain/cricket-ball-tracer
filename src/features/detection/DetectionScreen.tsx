@@ -10,12 +10,12 @@ import { Chips } from '@/components/Chips';
 import { Card, InfoRow, Screen } from '@/components/Layout';
 import { ErrorState, LoadingState } from '@/components/StateViews';
 import { clampPosition } from '@/features/frames/frameNavigationService';
-import { analyseDelivery } from '@/features/tracking/delivery';
 import { personAt } from '@/features/tracking/bowler';
-import { analyseFlight } from '@/features/scene/flight';
+import { deliveryChecks } from '@/features/session/checks';
+import { deliveryRecord } from '@/features/session/record';
+import { analyseSession, searchIsStale } from '@/features/session/session';
 import { CORNERS, pitchFrom, usable } from '@/features/scene/pitch';
-import { drawDelivery, drawScene, labelTrail, personBoxes, SHOW_ALL, STATE_LABELS } from '@/features/tracking/drawing';
-import { contextFor } from '@/features/tracking/delivery';
+import { CORRECTED_LABEL, drawDelivery, drawScene, labelTrail, personBoxes, SHOW_ALL, STATE_LABELS } from '@/features/tracking/drawing';
 import { median } from '@/features/tracking/space';
 import { matches } from '@/features/validation/metrics';
 import { DEFAULT_META, validationStorage, type VideoMeta } from '@/features/validation/validationStorage';
@@ -166,51 +166,24 @@ export function DetectionScreen() {
     };
   }, [running]);
 
-  const trackingInput = useMemo(() => {
-    const first = loaded?.frames[0];
-    return loaded && first
-      ? {
-          frames: loaded.frames,
-          results,
-          annotations: path === 'ai' ? undefined : annotations,
-          aspect: first.width / first.height,
-          view: trackingView(meta.view, loaded.project.cameraAngle),
-          // "AI only" leaves out everything the user told the app.
-          ...(path === 'ai'
-            ? {}
-            : {
-                picks: meta.bowlerPicks.flatMap((p) => {
-                  const at = loaded.frames.findIndex((f) => f.frameIndex === p.frameIndex);
-                  return at < 0 ? [] : [{ frame: at, x: p.x, y: p.y }];
-                }),
-                arm: meta.bowlerArm,
-                releaseFrame: meta.releaseFrame,
-                releasePoint: meta.releasePoint,
-                calibration: meta.pitch,
-              }),
-        }
-      : null;
-  }, [loaded, results, annotations, path, meta]);
+  const source = useMemo(
+    () =>
+      loaded
+        ? { frames: loaded.frames, results, annotations, meta, view: trackingView(meta.view, loaded.project.cameraAngle) }
+        : null,
+    [loaded, results, annotations, meta],
+  );
   // Worked out once a batch run stops, not after every few frames of it.
-  const delivery = useMemo(() => (trackingInput && !running ? analyseDelivery(trackingInput) : null), [trackingInput, running]);
-
-  const camera = useMemo(() => (trackingInput ? contextFor(trackingInput).map((c) => c.camera) : []), [trackingInput]);
-  const flight = useMemo(() => {
-    if (!delivery || !trackingInput || !loaded) return null;
-    const calibration = path === 'ai' ? null : meta.pitch;
-    return analyseFlight({
-      delivery,
-      times: loaded.frames.map((f) => f.timestampMs),
-      camera,
-      aspect: trackingInput.aspect,
-      view: trackingInput.view,
-      calibration,
-      calibrationAt: loaded.frames.findIndex((f) => f.frameIndex === calibration?.frameIndex),
-      playback: meta.playback,
-      markedReleaseMs:
-        path === 'ai' ? null : (loaded.frames.find((f) => f.frameIndex === meta.releaseFrame)?.timestampMs ?? null),
-    });
-  }, [delivery, trackingInput, loaded, camera, path, meta]);
+  const aiOnly = useMemo(() => (source && !running ? analyseSession(source, 'ai') : null), [source, running]);
+  const corrected = useMemo(() => (source && !running ? analyseSession(source, 'corrected') : null), [source, running]);
+  const shown = path === 'ai' ? aiOnly : corrected;
+  const delivery = shown?.delivery ?? null;
+  const flight = shown?.flight ?? null;
+  const camera = shown?.camera ?? [];
+  const checks = useMemo(
+    () => (source && corrected && aiOnly && source.results.size ? deliveryChecks(source, corrected, aiOnly) : []),
+    [source, corrected, aiOnly],
+  );
 
   if (error) return <ErrorState title="Detection unavailable" message={error} />;
   if (!loaded) return <LoadingState label="Opening frames…" />;
@@ -297,6 +270,7 @@ export function DetectionScreen() {
     attempt('focus', 'Closer search failed', async () => {
       const done = await detection.focus(input, plan);
       await reload();
+      saveMeta({ ...meta, searched: { releaseFrame: meta.releaseFrame, releasePoint: meta.releasePoint } });
       setFocused(`${done.added} new candidate(s) from ${done.crops} frame(s) in ${(done.ms / 1000).toFixed(1)} s`);
     });
 
@@ -309,6 +283,17 @@ export function DetectionScreen() {
       const missing = summary.missing ? ` ${summary.missing} skipped because their frames are no longer extracted.` : '';
       const kept = summary.testVideos ? ` ${summary.testVideos} testing-only video(s) left out.` : '';
       Alert.alert('Export finished', `${summary.images} labelled frame(s) saved.${missing}${kept}`);
+    });
+
+  const exportRecord = () =>
+    attempt('export', 'Export failed', async () => {
+      if (!source) return;
+      const destination = await Directory.pickDirectoryAsync().catch(() => null);
+      if (!destination) return;
+      const record = deliveryRecord(source, { id, modelName: model?.name ?? null, cameraView: meta.view }, Date.now());
+      if (!record) return;
+      destination.createFile(`delivery-${Date.now()}.json`, 'application/json').write(JSON.stringify(record, null, 2));
+      Alert.alert('Delivery record saved', 'It holds positions, your corrections and the checks. No video or pictures.');
     });
 
   const editing = draft !== null;
@@ -375,7 +360,15 @@ export function DetectionScreen() {
     frames.map((f) => annotations.get(f.frameIndex)?.boxes[0]?.box ?? null),
     index,
   );
-  const saveMeta = (next: VideoMeta) => {
+  const saveMeta = (change: VideoMeta) => {
+    // A check of the old bowler or release says nothing about a new one.
+    const newBowler = change.bowlerPicks !== meta.bowlerPicks || change.bowlerArm !== meta.bowlerArm;
+    const newRelease = change.releaseFrame !== meta.releaseFrame || change.releasePoint !== meta.releasePoint;
+    const next = {
+      ...change,
+      ...(newBowler ? { bowlerVerdict: null } : {}),
+      ...(newRelease ? { releaseVerdict: null } : {}),
+    };
     setMeta(next);
     validationStorage.saveMeta(id, next).catch((cause: unknown) => Alert.alert('Not saved', message(cause)));
   };
@@ -421,7 +414,7 @@ export function DetectionScreen() {
       : ball && delivery?.gateMs != null && frame.timestampMs < delivery.gateMs && !ball.box
         ? 'Before release: the ball is not tracked yet'
         : ball
-          ? `${STATE_LABELS[ball.state]}${ball.reacquired ? ' (found again after being lost)' : ''}`
+          ? `${ball.manual ? CORRECTED_LABEL : STATE_LABELS[ball.state]}${ball.reacquired ? ' (found again after being lost)' : ''}`
         : 'Tracking is worked out when detection stops';
   return (
     <Screen>
@@ -495,6 +488,11 @@ export function DetectionScreen() {
                   : 'Needs a release or some tracked ball to know where to look.'}
               </AppText>
               {focused ? <AppText>{focused}</AppText> : null}
+              {searchIsStale(meta) ? (
+                <AppText tone="danger">
+                  The release has changed since the closer search, so its finds are not being used. Run it again.
+                </AppText>
+              ) : null}
             </>
           ) : null}
           {results.size || running ? (
@@ -794,6 +792,10 @@ export function DetectionScreen() {
         delivery={results.size ? delivery : null}
         flight={results.size ? flight : null}
         hasResults={results.size > 0}
+        checks={checks}
+        onGo={go}
+        onExport={exportRecord}
+        exporting={working !== null}
       />
 
       <Card>

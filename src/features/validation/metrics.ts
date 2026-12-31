@@ -42,7 +42,7 @@ export interface SavedRun {
 export const runKey = (run: Pick<SavedRun, 'modelId' | 'modelName' | 'appVersion' | 'grid' | 'focused' | 'guided'>) =>
   `${run.modelName} #${run.modelId.slice(-4)} · app ${run.appVersion}${run.grid > 1 ? ` · ${run.grid}×${run.grid} tiles` : ''}` +
   (run.focused ? ' · zoomed search' : '') +
-  (run.guided ? ' · with your pitch and release' : '');
+  (run.guided ? ' · with your corrections' : '');
 
 /** A labelled ball smaller than this share of the frame height counts as small. */
 const SMALL = 0.02;

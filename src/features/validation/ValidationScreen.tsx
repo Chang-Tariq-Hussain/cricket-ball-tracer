@@ -19,6 +19,7 @@ import type { PerformanceRecord } from './performance';
 import { exportValidation, METRIC_HELP, ms, percent, rowLines, type ReportData } from './report';
 import { snapshot, truthsFrom } from './runs';
 import { missingEvidence, SCENARIOS, type Evidence, type ScenarioId, type ScenarioResults, type Verdict } from './scenarios';
+import { sessionInput } from '@/features/session/session';
 import { validationStorage, type VideoMeta } from './validationStorage';
 import { BALLS, trackingView, VIEWS } from './videoInfo';
 
@@ -90,17 +91,26 @@ export function ValidationScreen() {
         current = runKey(made.run);
         // The same detections tracked again with the marked pitch and release, to compare.
         if ((meta.pitch || meta.releaseFrame !== null) && made.run.frames.length === frames.length) {
+          const view = trackingView(meta.view, project.cameraAngle);
+          // The same input the detection screen uses, without the labels it is scored against.
+          const told = sessionInput({ frames, results, annotations: new Map(), meta, view }, 'corrected')!;
           const guided = snapshot(
             {
               frames,
-              results,
-              aspect: first.width / first.height,
-              view: trackingView(meta.view, project.cameraAngle),
+              results: told.results,
+              aspect: told.aspect,
+              view,
               focused: run.focused,
               modelId: model.id,
               modelName: model.name,
               grid: run.grid,
-              hints: { calibration: meta.pitch, releaseFrame: meta.releaseFrame, releasePoint: meta.releasePoint },
+              hints: {
+                calibration: told.calibration,
+                releaseFrame: told.releaseFrame,
+                releasePoint: told.releasePoint,
+                picks: told.picks,
+                arm: told.arm,
+              },
             },
             Date.now(),
           );

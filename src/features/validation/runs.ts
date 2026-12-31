@@ -1,7 +1,6 @@
-import { analyseDelivery, type Delivery } from '@/features/tracking/delivery';
+import { analyseDelivery, type Delivery, type DeliveryInput } from '@/features/tracking/delivery';
 import { BODY, point, torsoLength } from '@/features/tracking/bowler';
 import { distance, toSpace, type CameraView } from '@/features/tracking/space';
-import type { Calibration } from '@/features/scene/pitch';
 import type { BoundingBox, FrameAnnotation, FrameResult } from '@/types/detection';
 
 import app from '../../../app.json';
@@ -19,7 +18,7 @@ export interface RunInput {
   grid: number;
   focused?: boolean;
   /** Set for a run that uses what the user marked: the pitch and the release. */
-  hints?: { calibration?: Calibration | null; releaseFrame?: number | null; releasePoint?: { x: number; y: number } | null };
+  hints?: Pick<DeliveryInput, 'calibration' | 'releaseFrame' | 'releasePoint' | 'picks' | 'arm'>;
 }
 
 function nearLeg(box: BoundingBox, result: FrameResult, aspect: number): boolean {

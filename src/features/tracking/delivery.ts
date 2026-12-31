@@ -1,4 +1,5 @@
 /** Puts pose, release and ball tracking together into one answer per frame. */
+import { continuations, pathBetween, pathAhead } from './path';
 import { inside, pitchFrom, playArea, target, type Calibration } from '@/features/scene/pitch';
 import type { BoundingBox, FrameAnnotation, FrameResult } from '@/types/detection';
 
@@ -6,8 +7,8 @@ import { BODY, findBowler, point, torsoLength, type Arm, type Bowler, type Ident
 import { distance, toSpace, type CameraView, type Point } from './space';
 import { track, type Candidate, type FrameContext, type Release, type ScenePrior, type Track } from './tracker';
 
-/** Frames after the last sighting for which a position is still guessed. */
-const PREDICT_AHEAD = 3;
+/** How long after the last sighting a position is still guessed. */
+const PREDICT_AHEAD_MS = 105;
 
 export type BallState = 'confirmed' | 'predicted' | 'uncertain' | 'lost';
 
@@ -36,6 +37,11 @@ export interface Delivery {
   gateMs: number | null;
   release: ReleaseEstimate | null;
   tracks: Track[];
+  /** The sightings of the delivery itself, in time order. */
+  path: Candidate[];
+  pathUncertain: boolean;
+  /** Paths after release that do not follow on from the delivery, and so are not shown as the ball. */
+  setAside: Track[];
 }
 
 export interface DeliveryInput {
@@ -188,6 +194,11 @@ export function analyseDelivery(input: DeliveryInput): Delivery {
     release = ballLeaving(tracks, top) ?? { ...fromArm, source: 'arm' };
   }
 
+  // Once the release is trusted, the ball cannot turn into something else mid-delivery.
+  const trusted = release && release.source !== 'arm' ? release : null;
+  const { path, pathUncertain, kept, setAside } = continuations(tracks, trusted);
+  tracks = kept;
+
   const balls: Ball[] = frames.map(() => LOST);
   const boxAt = (p: Point, size: number): BoundingBox => ({
     x: (p.x - size / 2) / aspect,
@@ -210,11 +221,19 @@ export function analyseDelivery(input: DeliveryInput): Delivery {
       };
       const next = t.points[i + 1];
       if (!next) return;
-      for (let f = p.frame + 1; f < next.frame; f++) {
-        const share = (frames[f]!.timestampMs - p.timeMs) / (next.timeMs - p.timeMs || 1);
-        guess(f, { x: p.at.x + (next.at.x - p.at.x) * share, y: p.at.y + (next.at.y - p.at.y) * share }, p.size);
-      }
+      for (let f = p.frame + 1; f < next.frame; f++) guess(f, pathBetween(t.points, i, frames[f]!.timestampMs), p.size);
     });
+  }
+  // Between two parts of the same delivery the ball was unseen, not gone.
+  path.slice(1).forEach((next, i) => {
+    const p = path[i]!;
+    if (next.timeMs - p.timeMs > 500) return;
+    for (let f = p.frame + 1; f < next.frame; f++) guess(f, pathBetween(path, i, frames[f]!.timestampMs), p.size);
+  });
+  // A box the user drew is the answer for its frame, whether or not it fits the path.
+  for (const c of candidates) {
+    if (!c.manual || balls[c.frame]!.manual) continue;
+    balls[c.frame] = { state: 'confirmed', box: boxAt(c.at, c.size), detectionId: c.id, confidence: null, manual: true };
   }
   // Say when the ball has been picked up again after going missing.
   let seenBefore = false;
@@ -228,14 +247,14 @@ export function analyseDelivery(input: DeliveryInput): Delivery {
   });
   // Extrapolate a little past the end of each track, after all sightings are placed.
   for (const t of tracks) {
-    const [before, last] = [t.points[t.points.length - 2], t.points[t.points.length - 1]!];
-    if (!before || t.uncertain) continue;
-    for (let f = last.frame + 1; f <= last.frame + PREDICT_AHEAD && f < frames.length; f++) {
-      const ratio = (frames[f]!.timestampMs - last.timeMs) / (last.timeMs - before.timeMs || 1);
-      const at = { x: last.at.x + (last.at.x - before.at.x) * ratio, y: last.at.y + (last.at.y - before.at.y) * ratio };
+    const last = t.points[t.points.length - 1]!;
+    if (t.points.length < 2 || t.uncertain) continue;
+    for (let f = last.frame + 1; f < frames.length; f++) {
+      if (frames[f]!.timestampMs - last.timeMs > PREDICT_AHEAD_MS) break;
+      const at = pathAhead(t.points, frames[f]!.timestampMs);
       if (at.x < 0 || at.x > aspect || at.y < 0 || at.y > 1) break;
       guess(f, at, last.size);
     }
   }
-  return { balls, bowler, identification, people, gateMs, release, tracks };
+  return { balls, bowler, identification, people, gateMs, release, tracks, path, pathUncertain, setAside };
 }

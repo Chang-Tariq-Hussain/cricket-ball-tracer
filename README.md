@@ -78,6 +78,11 @@ marked pitch only helps choose between ball paths; it never discards a ball. Spe
 pitch and length, a marked release frame, an observed bounce and the video speed. Nothing finds the pitch
 automatically. Tested against a simulated camera only; see `PHASE_3_3_IMPLEMENTATION_REPORT.md`.
 
+### Delivery session
+
+`src/features/session/` runs one analysis for the screen, the checks and the exported delivery record: once without
+anything the user said (`ai`) and once with it (`corrected`). Stored detections and labels are never rewritten.
+
 ### Model format
 
 A `.tflite` file with float32 input `[1, S, S, 3]` (RGB, 0 to 255) and float32 output `[1, N, 5 + C]`, where C is 3 (tennis, red, white) or 1. Exact preprocessing is in [`ml/contract.py`](ml/contract.py). Other class counts are refused.

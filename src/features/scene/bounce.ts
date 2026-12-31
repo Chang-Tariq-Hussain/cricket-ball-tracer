@@ -32,7 +32,7 @@ export interface Bounce {
 }
 
 /** Least squares; returns coefficients and root mean square error. */
-function fit(rows: number[][], values: number[]): { c: number[]; error: number } | null {
+export function fit(rows: number[][], values: number[]): { c: number[]; error: number } | null {
   const n = rows[0]!.length;
   const normal = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => rows.reduce((s, r) => s + r[i]! * r[j]!, 0)));
   const c = solve(normal, Array.from({ length: n }, (_, i) => rows.reduce((s, r, k) => s + r[i]! * values[k]!, 0)));

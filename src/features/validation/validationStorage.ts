@@ -27,9 +27,16 @@ export interface VideoMeta {
   playback: number;
   /** The frame where the user says the ball bounced, to check the estimate against. */
   bounceFrame: number | null;
+  /** The release the closer search was planned from; its finds are ignored once that changes. */
+  searched: { releaseFrame: number | null; releasePoint: { x: number; y: number } | null } | null;
+  /** The user's own check of the bowler and release; reset when either changes. */
+  bowlerVerdict: Verdict3;
+  releaseVerdict: Verdict3;
 }
 
-export const DEFAULT_META: VideoMeta = { releaseFrame: null, testOnly: false, bowlerPicks: [], bowlerArm: 'auto', releasePoint: null, view: 'unknown', ball: 'unknown', pitch: null, playback: 0, bounceFrame: null };
+export type Verdict3 = 'yes' | 'no' | null;
+
+export const DEFAULT_META: VideoMeta = { releaseFrame: null, testOnly: false, bowlerPicks: [], bowlerArm: 'auto', releasePoint: null, view: 'unknown', ball: 'unknown', pitch: null, playback: 0, bounceFrame: null, searched: null, bowlerVerdict: null, releaseVerdict: null };
 
 const MAX_RECORDS = 10;
 

@@ -68,7 +68,8 @@ export interface Track {
 
 /** Frame heights per second. Faster than any ball seen from a usable distance. */
 const MAX_SPEED = 8;
-const MAX_GAP = 4;
+/** A time, not a frame count, so 30 and 60 fps and uneven frame rates are treated alike. */
+const MAX_GAP_MS = 175;
 const PER_FRAME = 8;
 const MIN_TRAVEL: Record<CameraView, number> = { side: 0.12, front: 0.03, other: 0.06 };
 
@@ -136,27 +137,34 @@ export function onBody(points: Candidate[], context: FrameContext[]): number {
 
 /** Grows a track one way in time from its two end points. */
 function extend(track: Candidate[], byFrame: Candidate[][], step: 1 | -1): void {
-  let gap = 0;
   const end = () => (step === 1 ? track[track.length - 1]! : track[0]!);
   const beside = () => (step === 1 ? track[track.length - 2]! : track[1]!);
-  for (let f = end().frame + step; f >= 0 && f < byFrame.length && gap <= MAX_GAP; f += step, gap++) {
+  for (let f = end().frame + step; f >= 0 && f < byFrame.length; f += step) {
     const last = end();
     const prior = beside();
     const next = byFrame[f]!;
     if (!next.length) continue;
+    // Widely spaced frames still get to look two ahead.
+    if (Math.abs(next[0]!.timeMs - last.timeMs) > MAX_GAP_MS && Math.abs(f - last.frame) > 2) break;
     const ratio = (next[0]!.timeMs - last.timeMs) / (last.timeMs - prior.timeMs || 1);
     const vx = (last.at.x - prior.at.x) * ratio;
     const vy = (last.at.y - prior.at.y) * ratio;
     const travelled = Math.hypot(vx, vy);
-    const gate = 0.025 + travelled * 0.5;
+    // Wider the longer it has been unseen, but not without limit.
+    const gate = Math.min(0.12, 0.025 + travelled * 0.5);
     // The ball may carry on, or have bounced and started upwards.
     const straight = { x: last.at.x + vx, y: last.at.y + vy };
     const bounced = { x: straight.x, y: last.at.y - Math.abs(vy) * 0.7 };
+    // Towards or away from the camera a bounce may only slow the fall on screen.
+    const slowed = { x: straight.x, y: last.at.y + vy * 0.35 };
     const bounce = step === 1 ? vy > 0 : false;
     let best: Candidate | null = null;
     let bestCost = Infinity;
     for (const c of next) {
-      const off = Math.min(distance(c.at, straight), bounce ? distance(c.at, bounced) + 0.01 : Infinity);
+      const off = Math.min(
+        distance(c.at, straight),
+        bounce ? Math.min(distance(c.at, bounced), distance(c.at, slowed)) + 0.01 : Infinity,
+      );
       const sizeRatio = c.size / (last.size || c.size);
       if (off > gate || sizeRatio > 2.2 || sizeRatio < 0.45) continue;
       const cost = off / gate - c.score * 0.5;
@@ -168,7 +176,6 @@ function extend(track: Candidate[], byFrame: Candidate[][], step: 1 | -1): void 
     if (best) {
       if (step === 1) track.push(best);
       else track.unshift(best);
-      gap = -1;
     }
   }
 }

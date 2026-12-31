@@ -7,7 +7,7 @@
 import type { Point } from '@/features/tracking/space';
 
 import type { Bounce } from './bounce';
-import { CREASE_M, PITCH_WIDTH_M, pitchFrom, type Calibration } from './pitch';
+import { CREASE_M, PITCH_WIDTH_M, pitchFrom, TAP, type Calibration } from './pitch';
 
 /** How many times slower than real life the video plays. */
 export const PLAYBACK = [
@@ -20,8 +20,9 @@ export const PLAYBACK = [
 
 /** Metres from the bowler's stumps, height, and how far from the middle: each a middle value and a spread. */
 const RELEASE = { along: [CREASE_M, 0.8], height: [2, 0.4], across: [0, 0.7] } as const;
-/** How far off a tapped corner may be, as a share of frame height. */
-const TAP = 0.006;
+/** Frames further apart than this, and a late first sighting, make timing unreliable. */
+const MAX_FRAME_MS = 45;
+const PICKUP_MS = 200;
 const MAX_SPREAD = 0.4;
 
 export type Speed =
@@ -44,15 +45,54 @@ export interface SpeedInput {
   frameMs: number;
   /** Width of the ball at the bounce, frame heights. */
   ballSize: number;
+  /** The delivery's path: whether it is shaky, and when the ball was seen on it. */
+  pathUncertain: boolean;
+  seenMs: number[];
+  /** The ball seems to be flying already in frames before the marked release. */
+  releaseLooksLate: boolean;
+}
+
+export interface Requirement {
+  label: string;
+  met: boolean;
+  /** Why speed is withheld when this is not met. */
+  reason: string;
+}
+
+/** Everything a speed needs, in the order it is worth fixing. */
+export function requirements(input: SpeedInput): Requirement[] {
+  const { calibration, aspect, releaseMs, bounce, playback, frameMs, pathUncertain, seenMs, releaseLooksLate } = input;
+  const need = (label: string, met: boolean, reason: string): Requirement => ({ label, met, reason });
+  const early = releaseMs === null ? [] : seenMs.filter((t) => t >= releaseMs && (!bounce || t <= bounce.timeMs));
+  return [
+    need('Pitch marked, with its length', !!calibration && !!calibration.lengthYards && !!pitchFrom(calibration, aspect), NEEDS_CALIBRATION),
+    need('Release frame marked by you', releaseMs !== null, 'Speed unavailable – mark the frame where the ball leaves the hand.'),
+    need(
+      'Nothing in flight before the marked release',
+      !releaseLooksLate,
+      'Speed unavailable – the ball seems to be in flight before the release frame you marked. Check it.',
+    ),
+    need('Bounce seen in the ball’s path', bounce?.status === 'observed', 'Speed unavailable – no bounce was seen clearly enough.'),
+    need('Video speed stated', !!playback, 'Speed unavailable – say whether the video is slowed down.'),
+    need('Frames close together in time', frameMs <= MAX_FRAME_MS, 'Speed unavailable – extract every frame; these are too far apart.'),
+    need(
+      'Ball seen soon after release, at least 3 times before the bounce',
+      early.length >= 3 && early[0]! - releaseMs! <= PICKUP_MS * Math.max(1, playback),
+      'Speed unavailable – the ball was not followed well enough from the release to the bounce.',
+    ),
+    need('Ball path not doubtful', !pathUncertain, 'Speed unavailable – the ball path is uncertain.'),
+  ];
 }
 
 export function estimateSpeed(input: SpeedInput): Speed {
-  const { calibration, aspect, offset, releaseMs, bounce, playback, frameMs, ballSize } = input;
-  if (!calibration || !calibration.lengthYards || !pitchFrom(calibration, aspect)) return unavailable(NEEDS_CALIBRATION);
-  if (releaseMs === null) return unavailable('Speed unavailable – mark the frame where the ball leaves the hand.');
-  if (!bounce || bounce.status !== 'observed') return unavailable('Speed unavailable – no bounce was seen clearly enough.');
-  if (!playback) return unavailable('Speed unavailable – say whether the video is slowed down.');
-
+  const missing = requirements(input).find((r) => !r.met);
+  if (missing) return unavailable(missing.reason);
+  const { aspect, offset, frameMs, ballSize } = input;
+  // All present, as just checked.
+  const calibration = input.calibration!;
+  const bounce = input.bounce!;
+  const releaseMs = input.releaseMs!;
+  const playback = input.playback;
   // Every corner nudged each way, and the bounce anywhere within the ball and a frame.
   const calibrations: Calibration[] = [calibration];
   for (let i = 0; i < 4; i++) {

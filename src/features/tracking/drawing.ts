@@ -59,6 +59,7 @@ export const STATE_LABELS: Record<Ball['state'], string> = {
   uncertain: 'Uncertain: check this one',
   lost: 'Lost: no ball tracked',
 };
+export const CORRECTED_LABEL = 'Manually corrected: your box';
 
 const percent = (v: number) => `${Math.round(v * 100)}%`;
 

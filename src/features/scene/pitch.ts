@@ -114,6 +114,26 @@ export function pitchFrom(calibration: Calibration, aspect: number, offset: Poin
   return toGround && toPicture ? { lengthM, lengthKnown: calibration.lengthYards > 0, toGround, toPicture } : null;
 }
 
+/** How far off a tapped corner may be, as a share of frame height. */
+export const TAP = 0.006;
+
+/** Metres a spot by the batter's crease moves when one corner is a small tap out: how rough the marking is. */
+export function calibrationError(calibration: Calibration, aspect: number): number | null {
+  const pitch = pitchFrom(calibration, aspect);
+  const spot = { x: PITCH_WIDTH_M / 2, y: (pitch?.lengthM ?? 0) - CREASE_M };
+  const at = pitch?.toPicture(spot);
+  if (!at) return null;
+  let worst = 0;
+  for (let i = 0; i < 4; i++) {
+    for (const [dx, dy] of [[TAP, 0], [-TAP, 0], [0, TAP], [0, -TAP]] as const) {
+      const corners = calibration.corners.map((c, n) => (n === i ? { x: c.x + dx / aspect, y: c.y + dy } : c));
+      const g = pitchFrom({ ...calibration, corners }, aspect)?.toGround(at);
+      if (g) worst = Math.max(worst, Math.hypot(g.x - spot.x, g.y - spot.y));
+    }
+  }
+  return worst;
+}
+
 /** Picture frame heights per metre of width at a spot on the ground. */
 export function scaleAt(pitch: Pitch, g: Point): number {
   const a = pitch.toPicture({ x: g.x - 0.5, y: g.y });

@@ -193,7 +193,7 @@ test('extract frames, step through them, keep them over a restart, delete them',
 });
 
 test('label a frame by hand, import a model, detect and reject', async () => {
-  const { File, Paths } = jest.requireMock('expo-file-system');
+  const { File, Paths, Directory } = jest.requireMock('expo-file-system');
   pick({ mimeType: 'video/mp4', fileName: 'yorker.mp4' });
   await start();
   await press('New Analysis');
@@ -278,6 +278,14 @@ test('label a frame by hand, import a model, detect and reject', async () => {
   await press('Done moving corners');
   await fireEvent.press(screen.getByRole('switch', { name: 'Pitch lines' }));
   expect(screen.getByRole('switch', { name: 'Pitch lines' }).props.accessibilityState.checked).toBe(false);
+  // The delivery summary and its export.
+  expect(screen.getByText(/^Release: Manually corrected/)).toBeTruthy();
+  const saved = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  (Directory as unknown as { picked: unknown }).picked = new Directory(Paths.document, 'out');
+  (Directory as unknown as { picked: { create(o: object): void } }).picked.create({ intermediates: true, idempotent: true });
+  await press('Export delivery record');
+  await waitFor(() => expect(saved).toHaveBeenCalledWith('Delivery record saved', expect.any(String)));
+  saved.mockRestore();
   await press('Remove pitch');
   expect(screen.getByText('Not marked')).toBeTruthy();
   await choose('AI only');

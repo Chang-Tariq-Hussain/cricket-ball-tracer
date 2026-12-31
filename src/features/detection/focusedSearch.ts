@@ -48,8 +48,10 @@ export function planSearch(delivery: Delivery, times: number[], aspect: number):
       const ahead = (index - last.i) / (last.i - prior.i);
       centre = { x: last.x + (last.x - prior.x) * ahead, y: last.y + (last.y - prior.y) * ahead };
     } else centre = last ?? origin;
-    const unseen = index - (last?.i ?? startIndex);
-    const side = Math.min(MAX, BASE + Math.max(0, unseen) * GROW);
+    // Wider the longer it is unseen, and the faster it was last moving.
+    const since = time - times[last?.i ?? startIndex]!;
+    const step = last && prior ? Math.hypot(last.x - prior.x, last.y - prior.y) / (times[last.i]! - times[prior.i]! || 1) : 0;
+    const side = Math.min(MAX, BASE + (Math.max(0, since) / 33) * GROW + step * Math.max(0, Math.min(since, 200)) * 0.25);
     const width = Math.min(1, side / aspect);
     const within = (v: number, size: number) => Math.min(1 - size, Math.max(0, v - size / 2));
     return [{ index, region: { x: within(centre.x / aspect, width), y: within(centre.y, side), width, height: side } }];

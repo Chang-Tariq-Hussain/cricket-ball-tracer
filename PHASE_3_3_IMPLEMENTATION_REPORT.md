@@ -156,7 +156,9 @@ screen's own thread, as tracking already did.
 
 ## 14. Build
 
-Pending.
+GitHub Actions run 52695743916 (commit `d9d8547`): the APK build and the emulator tests both succeeded. The APK
+artifact is `cricket-ball-tracer-apk`. The emulator tests cover the native code; they do not try the new pitch
+screens, and nothing was run on a physical phone.
 
 ## Next phase
 

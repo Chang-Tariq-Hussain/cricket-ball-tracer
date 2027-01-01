@@ -34,6 +34,8 @@ export interface Detection {
   motion?: number;
   /** Found by the second, zoomed-in search rather than on the whole frame. */
   focused?: boolean;
+  /** Found, or sharpened, by the automatic closer look that is part of detection. */
+  zoomed?: boolean;
 }
 
 /** One body point, 0..1 of the frame. */
@@ -67,6 +69,13 @@ export interface FrameResult {
   sceneError?: string;
 }
 
+export const FRAME_TAGS = [
+  { value: 'blurred', label: 'Blurred' },
+  { value: 'partly-hidden', label: 'Partly hidden' },
+  { value: 'busy-background', label: 'Busy background' },
+] as const;
+export type FrameTag = (typeof FRAME_TAGS)[number]['value'];
+
 /** What the user said about one frame. Stored apart from model output. */
 export interface FrameAnnotation {
   frameIndex: number;
@@ -75,6 +84,8 @@ export interface FrameAnnotation {
   rejected: string[];
   /** The user checked the frame and there is no ball in it. */
   noBall: boolean;
+  /** What makes this frame hard, as the user sees it. */
+  tags?: FrameTag[];
 }
 
 export interface ModelInfo {

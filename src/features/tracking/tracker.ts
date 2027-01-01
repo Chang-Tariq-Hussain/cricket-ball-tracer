@@ -70,7 +70,7 @@ export interface Track {
 const MAX_SPEED = 8;
 /** A time, not a frame count, so 30 and 60 fps and uneven frame rates are treated alike. */
 const MAX_GAP_MS = 175;
-const PER_FRAME = 8;
+export const PER_FRAME = 8;
 const MIN_TRAVEL: Record<CameraView, number> = { side: 0.12, front: 0.03, other: 0.06 };
 
 const steady = (c: Candidate, context: FrameContext[]): Point => {

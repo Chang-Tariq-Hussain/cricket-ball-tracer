@@ -21,6 +21,7 @@ const INTERVALS = [50, 100, 250, 500, 1000].map((value) => ({ value, label: `${v
 const SIZES = [
   { value: 720, label: '720 px' },
   { value: 1280, label: '1280 px' },
+  { value: 1920, label: '1920 px' },
   { value: 0, label: 'Original' },
 ];
 
@@ -36,7 +37,7 @@ export function ExtractionSetup({ makePlan, position, onStart, disabled }: Props
   const [mode, setMode] = useState<Sampling['mode']>('every');
   const [rate, setRate] = useState(10);
   const [interval, setIntervalMs] = useState(100);
-  const [size, setSize] = useState(1280);
+  const [size, setSize] = useState(1920);
   const [startMs, setStart] = useState(0);
   const [endMs, setEnd] = useState<number | null>(null);
 

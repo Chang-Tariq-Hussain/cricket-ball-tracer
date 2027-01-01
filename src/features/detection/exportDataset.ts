@@ -20,7 +20,7 @@ export function labelText(annotation: FrameAnnotation): string {
 }
 
 export const MANIFEST_HEADER =
-  'image,video,view,ball,frame,time_ms,visible,release_frame,release_x,release_y,class,cx,cy,w,h';
+  'image,video,view,ball,frame,time_ms,visible,release_frame,release_x,release_y,class,cx,cy,w,h,tags,wrong_boxes';
 
 /** One row per labelled ball, or one row saying there is none. */
 export function manifestRows(name: string, video: string, meta: VideoMeta, annotation: FrameAnnotation): string[] {
@@ -36,10 +36,12 @@ export function manifestRows(name: string, video: string, meta: VideoMeta, annot
     meta.releasePoint?.x.toFixed(6) ?? '',
     meta.releasePoint?.y.toFixed(6) ?? '',
   ].join(',');
-  if (!annotation.boxes.length) return [`${start},,,,,`];
+  // How hard the frame is, and how many of the model's boxes on it were rejected.
+  const end = `${(annotation.tags ?? []).join(';')},${annotation.rejected.length}`;
+  if (!annotation.boxes.length) return [`${start},,,,,,${end}`];
   return labelText(annotation)
     .split('\n')
-    .map((line) => `${start},${line.split(' ').join(',')}`);
+    .map((line) => `${start},${line.split(' ').join(',')},${end}`);
 }
 
 export interface ExportSummary {

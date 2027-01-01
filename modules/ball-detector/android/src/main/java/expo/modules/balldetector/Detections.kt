@@ -73,12 +73,40 @@ object Detections {
     return overlap / ((a.right - a.left) * (a.bottom - a.top) + (b.right - b.left) * (b.bottom - b.top) - overlap)
   }
 
+  /**
+   * True when a box from a tile or crop runs into an edge that is inside the
+   * image: the object is probably cut off, and another pass sees it whole.
+   */
+  fun cut(d: Detection, region: Region, width: Int, height: Int): Boolean =
+    (region.left > 0 && d.left <= region.left + 1) ||
+      (region.top > 0 && d.top <= region.top + 1) ||
+      (region.left + region.width < width && d.right >= region.left + region.width - 1) ||
+      (region.top + region.height < height && d.bottom >= region.top + region.height - 1)
+
+  /**
+   * Two boxes for one object. IoU alone misses tiny boxes that are a pixel or two
+   * apart, so near-equal centres and one box mostly inside a similar one count too.
+   */
+  fun same(a: Detection, b: Detection): Boolean {
+    if (iou(a, b) >= NMS_IOU) return true
+    val areaA = (a.right - a.left) * (a.bottom - a.top)
+    val areaB = (b.right - b.left) * (b.bottom - b.top)
+    val width = maxOf(0f, minOf(a.right, b.right) - maxOf(a.left, b.left))
+    val height = maxOf(0f, minOf(a.bottom, b.bottom) - maxOf(a.top, b.top))
+    val similar = minOf(areaA, areaB) >= 0.3f * maxOf(areaA, areaB)
+    if (similar && width * height >= 0.7f * minOf(areaA, areaB)) return true
+    val side = minOf(a.right - a.left, a.bottom - a.top, minOf(b.right - b.left, b.bottom - b.top))
+    val dx = (a.left + a.right - b.left - b.right) / 2
+    val dy = (a.top + a.bottom - b.top - b.bottom) / 2
+    return similar && dx * dx + dy * dy < (0.35f * side) * (0.35f * side)
+  }
+
   /** Non-maximum suppression across classes: one ball is one object. */
   fun suppress(detections: List<Detection>): List<Detection> {
     val kept = ArrayList<Detection>()
     for (candidate in detections.sortedByDescending { it.score }) {
       if (kept.size >= LIMIT) break
-      if (kept.all { iou(it, candidate) < NMS_IOU }) kept.add(candidate)
+      if (kept.none { same(it, candidate) }) kept.add(candidate)
     }
     return kept
   }

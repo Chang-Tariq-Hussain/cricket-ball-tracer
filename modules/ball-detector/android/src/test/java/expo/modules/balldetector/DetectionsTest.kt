@@ -29,4 +29,19 @@ class DetectionsTest {
       assertTrue(tiles[0].width > tiles[1].left)
     }
   }
+
+  @Test fun mergesTinyDuplicatesButKeepsNeighbours() {
+    val ball = Detection(0, 0.9f, 100f, 100f, 108f, 108f)
+    // Two pixels off: IoU is about 0.39, but it is the same ball.
+    assertEquals(1, Detections.suppress(listOf(ball, ball.copy(score = 0.5f, left = 102f, top = 101f, right = 110f, bottom = 109f))).size)
+    assertEquals(2, Detections.suppress(listOf(ball, ball.copy(score = 0.5f, left = 112f, right = 120f))).size)
+    // A ball in front of something far bigger is not a duplicate of it.
+    assertEquals(2, Detections.suppress(listOf(ball, Detection(0, 0.5f, 80f, 80f, 180f, 180f))).size)
+  }
+
+  @Test fun spotsBoxesCutByATileEdge() {
+    val region = Region(100, 0, 200, 200)
+    assertTrue(Detections.cut(Detection(0, 1f, 100f, 50f, 106f, 60f), region, 1000, 200))
+    assertTrue(!Detections.cut(Detection(0, 1f, 150f, 0f, 160f, 10f), region, 1000, 200))
+  }
 }

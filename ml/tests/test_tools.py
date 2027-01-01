@@ -65,3 +65,14 @@ def test_metrics():
     assert precision_recall(results, 2, 0.5) == (1 / 3, 0.5)
     assert average_precision(results, 2) == pytest.approx(0.5)
     assert precision_recall([], 0, 0.5) == (None, None)
+
+
+def test_closer_look_matches_the_app():
+    from contract import cut, merge, zoom_regions
+
+    unsure = (0.2, 0, (540.0, 960.0, 552.0, 972.0))
+    (left, top, right, bottom), = zoom_regions([unsure], [], (1080, 1920), 640)
+    assert (right - left, bottom - top) == (640, 640)
+    assert zoom_regions([(0.9, 0, unsure[2])], [], (1080, 1920), 640) == []
+    assert len(merge([unsure, (0.7, 0, (542.0, 961.0, 554.0, 973.0))])) == 1
+    assert cut((100, 50, 110, 60), (100, 0, 740, 640), (1080, 1920))

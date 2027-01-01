@@ -157,7 +157,7 @@ def prepare(samples, out: Path, seed=0, manifest=None):
                 for row in [manifest[s[1].stem]] if s[1].stem in kept]
         if rows:
             with (out / "manifest.csv").open("w", newline="") as handle:
-                writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+                writer = csv.DictWriter(handle, fieldnames=list(dict.fromkeys(k for row in rows for k in row)))
                 writer.writeheader()
                 writer.writerows(rows)
     for split, data in coco.items():

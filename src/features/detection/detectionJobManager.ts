@@ -6,9 +6,10 @@ import type { CameraView } from '@/features/tracking/space';
 import type { FrameResult, Grid, Size } from '@/types/detection';
 import type { FrameRecord } from '@/types/frames';
 
-import { overlap, type BallDetectionService } from './ballDetectionService';
+import type { BallDetectionService } from './ballDetectionService';
 import type { Crop } from './focusedSearch';
 import { detectionStorage } from './detectionStorage';
+import { sameObject } from './zoom';
 
 /** Results are saved this often, so little is lost if the app is closed. */
 const BATCH_SIZE = 5;
@@ -32,6 +33,8 @@ export interface DetectionInput {
   frames: FrameRecord[];
   video: Size;
   grid: Grid;
+  /** Look again, closer up, as each frame is detected. */
+  zoom?: boolean;
   /** Needed to keep a copy of the run for later comparison. */
   view?: CameraView;
 }
@@ -115,7 +118,7 @@ export class DetectionJobManager {
         try {
           const whole = result.detections.filter((d) => !d.focused);
           const fresh = (await this.service.detectArea(frame, input.video, region)).filter((d) =>
-            whole.every((w) => overlap(w.box, d.box) < 0.45),
+            whole.every((w) => !sameObject(w.box, d.box, frame.width / frame.height)),
           );
           added += fresh.length;
           changed.push({ ...result, detections: [...whole, ...fresh] });
@@ -163,7 +166,10 @@ export class DetectionJobManager {
     if (this.task) return;
     const work = (async () => {
       await this.prepare(input);
-      await detectionStorage.append(input.projectId, [await this.service.detect(frame, input.video, input.grid, previousOf(input.frames, frame))]);
+      const before = previousOf(input.frames, frame);
+      const known = await detectionStorage.results(input.projectId);
+      const zoom = input.zoom ? { previous: (before && known.get(before.frameIndex)?.detections) || [] } : undefined;
+      await detectionStorage.append(input.projectId, [await this.service.detect(frame, input.video, input.grid, before, zoom)]);
     })();
     this.task = work.catch(() => undefined).finally(() => {
       this.task = null;
@@ -171,11 +177,11 @@ export class DetectionJobManager {
     await work;
   }
 
-  private async prepare({ projectId, grid }: DetectionInput): Promise<void> {
+  private async prepare({ projectId, grid, zoom = false }: DetectionInput): Promise<void> {
     const model = await this.service.load();
     const run = await detectionStorage.run(projectId);
-    if (run?.modelId !== model.id || run.grid !== grid || run.version !== RESULT_VERSION) {
-      await detectionStorage.startRun(projectId, { modelId: model.id, grid, version: RESULT_VERSION });
+    if (run?.modelId !== model.id || run.grid !== grid || (run.zoom ?? false) !== zoom || run.version !== RESULT_VERSION) {
+      await detectionStorage.startRun(projectId, { modelId: model.id, grid, zoom, version: RESULT_VERSION });
     }
   }
 
@@ -200,7 +206,10 @@ export class DetectionJobManager {
       for (const frame of todo.slice(start, start + BATCH_SIZE)) {
         if (this.stopRequested) break;
         try {
-          const result = await this.service.detect(frame, input.video, input.grid, previousOf(input.frames, frame));
+          const before = previousOf(input.frames, frame);
+          const earlier = before && (results.find((r) => r.frameIndex === before.frameIndex) ?? existing.get(before.frameIndex));
+          const zoom = input.zoom ? { previous: earlier?.detections ?? [] } : undefined;
+          const result = await this.service.detect(frame, input.video, input.grid, before, zoom);
           latency += result.latencyMs;
           measured++;
           done++;
@@ -255,7 +264,7 @@ export class DetectionJobManager {
   }
 
   /** Keeps a copy of the finished run, so another model's run cannot overwrite it. */
-  private async keep({ projectId, frames, view, grid }: DetectionInput): Promise<void> {
+  private async keep({ projectId, frames, view, grid, zoom }: DetectionInput): Promise<void> {
     const model = await this.service.model();
     const usable = frames.filter((f) => f.localUri);
     const first = usable[0];
@@ -270,6 +279,7 @@ export class DetectionJobManager {
       modelId: model.id,
       modelName: model.name,
       grid,
+      zoom,
       focused: (await detectionStorage.run(projectId))?.focused,
     };
     await validationStorage.saveRun(projectId, snapshot(input, Date.now()).run);

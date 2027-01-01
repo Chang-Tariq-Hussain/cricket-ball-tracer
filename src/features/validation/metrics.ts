@@ -22,6 +22,8 @@ export interface RunFrame {
   /** The tracked ball; null when lost or only predicted. */
   tracked: BoundingBox | null;
   state: BallState;
+  /** Ball detection time for this frame on the phone; absent in older runs. */
+  ms?: number;
 }
 
 /** A frozen copy of one detection run, kept so later runs cannot overwrite it. */
@@ -32,6 +34,7 @@ export interface SavedRun {
   appVersion: string;
   grid: number;
   focused?: boolean;
+  zoom?: boolean;
   /** Tracking was told the pitch or release the user marked. */
   guided?: boolean;
   createdAt: number;
@@ -39,8 +42,9 @@ export interface SavedRun {
   releaseMs: number | null;
 }
 
-export const runKey = (run: Pick<SavedRun, 'modelId' | 'modelName' | 'appVersion' | 'grid' | 'focused' | 'guided'>) =>
+export const runKey = (run: Pick<SavedRun, 'modelId' | 'modelName' | 'appVersion' | 'grid' | 'focused' | 'zoom' | 'guided'>) =>
   `${run.modelName} #${run.modelId.slice(-4)} · app ${run.appVersion}${run.grid > 1 ? ` · ${run.grid}×${run.grid} tiles` : ''}` +
+  (run.zoom ? ' · closer look' : '') +
   (run.focused ? ' · zoomed search' : '') +
   (run.guided ? ' · with your corrections' : '');
 
@@ -85,6 +89,11 @@ export interface Counts {
   /** Times it was found again after being missed. */
   recoveries: number;
   longestStretch: number;
+  /** Box overlap (IoU) summed over correct finds. */
+  iouSum: number;
+  /** Detection time summed over the frames that recorded it. */
+  msSum: number;
+  msFrames: number;
 }
 
 export const emptyCounts = (): Counts => ({
@@ -107,7 +116,18 @@ export const emptyCounts = (): Counts => ({
   switches: 0,
   recoveries: 0,
   longestStretch: 0,
+  iouSum: 0,
+  msSum: 0,
+  msFrames: 0,
 });
+
+/** Overlap of two boxes: shared area as a share of the area they cover together. */
+export function boxIou(a: BoundingBox, b: BoundingBox): number {
+  const width = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
+  const height = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+  const union = a.width * a.height + b.width * b.height - width * height;
+  return union > 0 ? (width * height) / union : 0;
+}
 
 /** A position counts if its centre is within one labelled-ball width of the label's centre. */
 export function matches(said: BoundingBox, truth: BoundingBox[], aspect: number): boolean {
@@ -158,6 +178,10 @@ export function score(
       continue;
     }
     counts.frames++;
+    if (frame.ms !== undefined) {
+      counts.msSum += frame.ms;
+      counts.msFrames++;
+    }
     const result = outcome(frame, truth, method, threshold, aspect);
     const found = result === 'found';
     if (result === 'wrong' || result === 'false') {
@@ -179,8 +203,11 @@ export function score(
     const small = truth.boxes.every((b) => Math.max(b.height, b.width * aspect) < SMALL);
     if (small) counts.smallFrames++;
     if (small && found) counts.smallTp++;
-    if (found) counts.tp++;
-    else {
+    if (found) {
+      counts.tp++;
+      const said = answer(frame, method, threshold)!;
+      counts.iouSum += Math.max(...truth.boxes.map((b) => boxIou(said, b)));
+    } else {
       counts.fn++;
       if (proposed) {
         if (result === 'wrong') counts.wrongPick++;
@@ -219,6 +246,9 @@ export function rates(c: Counts) {
     recall: ratio(c.tp, c.tp + c.fn),
     f1: ratio(2 * c.tp, 2 * c.tp + c.fp + c.fn),
     continuity: ratio(c.keptPairs, c.pairs),
+    iou: ratio(c.iouSum, c.tp),
+    falsePerFrame: ratio(c.fp, c.frames),
+    msPerFrame: ratio(c.msSum, c.msFrames),
   };
 }
 

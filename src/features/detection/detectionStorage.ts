@@ -10,6 +10,8 @@ export interface DetectionRun {
   version: number;
   /** The zoomed-in second search has added candidates. */
   focused?: boolean;
+  /** Each frame also got the automatic closer look. */
+  zoom?: boolean;
 }
 
 function folder(projectId: string, name: 'detections' | 'annotations'): Directory {

@@ -75,9 +75,9 @@ test('a video with no visible ball has no recall, and every report is a false po
   const frames = [frame(0, [], null), frame(1, [at(0.5)], 0.5)];
   const c = score(run(frames), 'tracking', truths([[0, null], [1, null]]), order, 0.3, ASPECT);
   expect(c).toMatchObject({ ballFrames: 0, fp: 1, fpNoBall: 1, pairs: 0 });
-  expect(rates(c)).toEqual({ precision: 0, recall: null, f1: 0, continuity: null });
+  expect(rates(c)).toEqual({ precision: 0, recall: null, f1: 0, continuity: null, iou: null, falsePerFrame: 0.5, msPerFrame: null });
   const clean = score(run([frame(0, [], null)]), 'tracking', truths([[0, null]]), order, 0.3, ASPECT);
-  expect(rates(clean)).toEqual({ precision: null, recall: null, f1: null, continuity: null });
+  expect(rates(clean)).toEqual({ precision: null, recall: null, f1: null, continuity: null, iou: null, falsePerFrame: 0, msPerFrame: null });
 });
 
 test('continuity and interruptions only join frames that are really neighbours', () => {

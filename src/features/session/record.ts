@@ -4,6 +4,7 @@
  * video or pictures. This is what a later speed phase would read.
  */
 import { calibrationError } from '@/features/scene/pitch';
+import { explain } from '@/features/tracking/explain';
 import { APP_VERSION } from '@/features/validation/runs';
 
 import { deliveryChecks } from './checks';
@@ -26,6 +27,21 @@ function positions(source: SessionSource, { delivery, input }: Analysed) {
   });
 }
 
+/** The model's own boxes, untouched, each with why it was used or not. */
+function detections(source: SessionSource, { delivery, input }: Analysed) {
+  const verdicts = explain(input, delivery);
+  return source.frames.flatMap((f, i) =>
+    verdicts(i).map(({ detection, status, reason }) => ({
+      frameIndex: f.frameIndex,
+      box: detection.box,
+      confidence: detection.confidence,
+      closerLook: !!(detection.zoomed || detection.focused),
+      status,
+      reason,
+    })),
+  );
+}
+
 function analysis(source: SessionSource, made: Analysed) {
   const { delivery, flight, input } = made;
   const release = delivery.release;
@@ -37,6 +53,7 @@ function analysis(source: SessionSource, made: Analysed) {
     trackingUncertain: delivery.pathUncertain,
     pathsSetAside: delivery.setAside.length,
     ball: positions(source, made),
+    detections: detections(source, made),
     bounce: flight.bounce
       ? { status: flight.bounce.status, timeMs: flight.bounce.timeMs, x: flight.bounce.at.x / input.aspect, y: flight.bounce.at.y, ground: flight.bounce.ground }
       : null,

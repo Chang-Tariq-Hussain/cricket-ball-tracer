@@ -16,7 +16,8 @@ export const ms = (value: number | null) => (value === null ? 'not measured' : `
 
 export const METRIC_HELP = [
   ['Precision', 'Of the positions the app reported, the share that were really the ball.'],
-  ['Recall', 'Of the frames where you marked a ball, the share where the app found it.'],
+  ['Recall', 'Of the frames where you marked a ball, the share where the app found it (the detection rate).'],
+  ['Box overlap (IoU)', 'How closely a correct box fits yours. 100% is an exact fit.'],
   ['F1', 'One number balancing precision and recall. 100% is perfect.'],
   ['False positives', 'Positions reported that are not the ball.'],
   ['False negatives', 'Frames with a ball where it was not found.'],
@@ -45,6 +46,9 @@ export function rowLines(row: Row): [string, string][] {
     ['F1', percent(r.f1)],
     ['Correct finds', `${c.tp} of ${c.ballFrames}`],
     ['False positives', `${c.fp} (${c.fpNoBall} with no ball, ${c.fpNearLeg} near knees or feet, ${c.fpFixed} on a fixed spot)`],
+    ['False positives per frame', r.falsePerFrame === null ? 'n/a' : r.falsePerFrame.toFixed(2)],
+    ['Box overlap (IoU) of correct finds', percent(r.iou)],
+    ['Detection time per frame', ms(r.msPerFrame)],
     ['Small balls found', `${c.smallTp} of ${c.smallFrames}`],
     ['False negatives', String(c.fn)],
     ['Continuity', percent(r.continuity)],

@@ -18,7 +18,8 @@ import { analyseSession, searchIsStale } from '@/features/session/session';
 import { CORNERS, pitchFrom, usable } from '@/features/scene/pitch';
 import { CORRECTED_LABEL, drawDelivery, drawScene, labelTrail, personBoxes, SHOW_ALL, STATE_LABELS } from '@/features/tracking/drawing';
 import { median } from '@/features/tracking/space';
-import { matches } from '@/features/validation/metrics';
+import { boxIou, matches } from '@/features/validation/metrics';
+import { explain } from '@/features/tracking/explain';
 import { DEFAULT_META, validationStorage, type VideoMeta } from '@/features/validation/validationStorage';
 import { BALLS, classFor, trackingView, VIEWS } from '@/features/validation/videoInfo';
 import { SeekBar } from '@/features/video-preview/SeekBar';
@@ -27,6 +28,7 @@ import { spacing } from '@/theme/tokens';
 import {
   BALL_CLASSES,
   BALL_CLASS_LABELS,
+  FRAME_TAGS,
   type BoundingBox,
   type FrameAnnotation,
   type FrameResult,
@@ -39,7 +41,7 @@ import type { FrameRecord } from '@/types/frames';
 import type { Project } from '@/types/project';
 import { formatBytes, formatTimestamp } from '@/utils/format';
 
-import { accept, addBox, emptyAnnotation, isLabelled, markNoBall, reject, removeBox, replaceBox, undo } from './annotations';
+import { accept, addBox, emptyAnnotation, isLabelled, markNoBall, reject, removeBox, replaceBox, toggleTag, undo } from './annotations';
 import { detectionStorage } from './detectionStorage';
 import { planSearch } from './focusedSearch';
 import { labelQueue, nextToLabel } from './labelQueue';
@@ -59,6 +61,10 @@ const ARMS = [
 const PATHS = [
   { value: 'corrected', label: 'With my corrections' },
   { value: 'ai', label: 'AI only' },
+] as const;
+const ZOOMS = [
+  { value: 'on', label: 'On' },
+  { value: 'off', label: 'Off' },
 ] as const;
 const USES = [
   { value: 'train', label: 'Training or testing' },
@@ -118,6 +124,7 @@ export function DetectionScreen() {
   const [corners, setCorners] = useState<{ x: number; y: number }[] | 'move' | null>(null);
   const [show, setShow] = useState(SHOW_ALL);
   const [grid, setGrid] = useState<Grid>(1);
+  const [zoom, setZoom] = useState(true);
   const [ballClass, setBallClass] = useState<LabelClass>('white-ball');
   const [drawing, setDrawing] = useState(false);
   /** A box being placed; it is saved only when confirmed. */
@@ -133,18 +140,20 @@ export function DetectionScreen() {
     (async () => {
       const project = await projects.find(id);
       if (!project) throw new Error('This project no longer exists.');
-      const [state, video, info, savedMeta, savedGrid, labels] = await Promise.all([
+      const [state, video, info, savedMeta, savedGrid, savedZoom, labels] = await Promise.all([
         storage.load(id),
         extraction.readVideo(project.sourceVideoUri),
         detector.model(),
         validationStorage.meta(id),
         settings.getGrid(),
+        settings.getZoom(),
         detectionStorage.annotations(id),
       ]);
       if (!current) return;
       setModel(info);
       setMeta(savedMeta);
       setGrid(savedGrid);
+      setZoom(savedZoom);
       setAnnotations(labels);
       // Carry on with the colour last used in this video.
       const used = [...labels.values()].flatMap((a) => a.boxes).pop()?.ballClass;
@@ -242,6 +251,21 @@ export function DetectionScreen() {
     ? [...(result?.detections ?? [])].sort((a, b) => b.confidence - a.confidence).slice(0, 10)
     : (result?.detections ?? []).filter((d) => d.id === ball?.detectionId);
 
+  // Debug view: why each box was used or not, next to the user's own answer.
+  const verdicts = debug && delivery && shown ? explain(shown.input, delivery)(index) : [];
+  const verdictOf = new Map(verdicts.map((v) => [v.detection.id, v]));
+  const truth = annotation.boxes.map((b) => b.box);
+  const answerText = () => {
+    if (annotation.noBall) return ball?.box && ball.state !== 'predicted' ? 'You marked no ball, but one is reported' : 'Correct: no ball';
+    if (!truth.length) return 'Not marked on this frame';
+    const proposed = result?.detections.some((d) => matches(d.box, truth, aspect));
+    if (delivery && path === 'ai' && ball?.box && ball.state !== 'predicted') {
+      return matches(ball.box, truth, aspect)
+        ? `Tracked ball matches your box (overlap ${percent(Math.max(...truth.map((t) => boxIou(ball.box!, t))))})`
+        : 'Tracked ball is not your box';
+    }
+    return proposed ? 'The model has a box on your ball' : 'The model put no box on your ball';
+  };
   const save = (next: FrameAnnotation) => {
     setAnnotations((all) => new Map(all).set(next.frameIndex, next));
     detectionStorage.saveAnnotation(id, next).catch((cause: unknown) => Alert.alert('Label not saved', message(cause)));
@@ -258,7 +282,7 @@ export function DetectionScreen() {
     }
   };
 
-  const input = { projectId: id, frames, video, grid, view: project.cameraAngle };
+  const input = { projectId: id, frames, video, grid, zoom, view: project.cameraAngle };
 
   const importModel = () =>
     attempt('import', 'Model not imported', async () => {
@@ -657,6 +681,14 @@ export function DetectionScreen() {
             ) : null}
           </>
         ) : null}
+        {debug && result ? (
+          <>
+            <InfoRow label="Model boxes" value={String(result.detections.length)} />
+            <InfoRow label="After filtering" value={String(verdicts.filter((v) => v.status !== 'removed').length)} />
+            <InfoRow label="Tracked position" value={ball?.box ? `${ball.manual ? 'yours' : ball.state}` : 'none'} />
+            <InfoRow label="Your answer" value={answerText()} />
+          </>
+        ) : null}
         {(editing ? [] : listed).map((d, n) => {
           const decision = annotation.boxes.some((b) => b.detectionId === d.id)
             ? 'Accepted'
@@ -669,6 +701,11 @@ export function DetectionScreen() {
                 {`${n + 1}. ${BALL_CLASS_LABELS[d.ballClass]} ${percent(d.confidence)} at x ${Math.round(d.centerX)}, y ${Math.round(d.centerY)}`}
                 {decision ? ` · ${decision}` : ''}
               </AppText>
+              {verdictOf.has(d.id) ? (
+                <AppText tone="muted">
+                  {`${verdictOf.get(d.id)!.status}: ${verdictOf.get(d.id)!.reason}${d.zoomed ? ' · from the closer look' : ''}`}
+                </AppText>
+              ) : null}
               <View style={styles.row}>
                 {decision ? (
                   <View style={styles.flex}>
@@ -728,6 +765,16 @@ export function DetectionScreen() {
               if (running) return;
               setGrid(next);
               settings.setGrid(next).catch(() => undefined);
+            }}
+          />
+          <Chips
+            label="Closer look at small or unsure balls (slower)"
+            options={ZOOMS}
+            value={zoom ? 'on' : 'off'}
+            onChange={(next) => {
+              if (running) return;
+              setZoom(next === 'on');
+              settings.setZoom(next === 'on').catch(() => undefined);
             }}
           />
           {mine && mine.status !== 'idle' ? (
@@ -866,6 +913,22 @@ export function DetectionScreen() {
             ) : null}
           </>
         )}
+        {!editing && annotation.boxes.length ? (
+          <>
+            <AppText tone="muted">What makes this one hard? (optional)</AppText>
+            <View style={styles.row}>
+              {FRAME_TAGS.map((tag) => (
+                <View key={tag.value} style={styles.flex}>
+                  <Button
+                    label={annotation.tags?.includes(tag.value) ? `✓ ${tag.label}` : tag.label}
+                    variant="secondary"
+                    onPress={() => save(toggleTag(annotation, tag.value))}
+                  />
+                </View>
+              ))}
+            </View>
+          </>
+        ) : null}
         <InfoRow label="Suggested frames labelled" value={`${queueDone} of ${queue.length}`} />
         {labelNext >= 0 && !editing ? <Button label="Next frame to label" variant="secondary" onPress={() => go(labelNext)} /> : null}
         <AppText tone="muted">

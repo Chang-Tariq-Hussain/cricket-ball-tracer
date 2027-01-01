@@ -38,11 +38,11 @@ test('the manifest ties each label to its frame, time, visibility, release point
   const meta = { ...DEFAULT_META, view: 'batter-end' as const, ball: 'white-tape' as const, releaseFrame: 4, releasePoint: { x: 0.5, y: 0.25 } };
   const ball = addBox(emptyAnnotation(7, 233), { x: 0.1, y: 0.2, width: 0.02, height: 0.04 }, 'white-ball');
   expect(manifestRows('p__f7', 'p', meta, ball)).toEqual([
-    'p__f7.jpg,p,batter-end,white-tape,7,233,1,4,0.500000,0.250000,2,0.110000,0.220000,0.020000,0.040000',
+    'p__f7.jpg,p,batter-end,white-tape,7,233,1,4,0.500000,0.250000,2,0.110000,0.220000,0.020000,0.040000,,0',
   ]);
   const none = manifestRows('p__f8', 'p', DEFAULT_META, markNoBall(emptyAnnotation(8, 266)))[0]!;
   expect(none.split(',')).toHaveLength(MANIFEST_HEADER.split(',').length);
-  expect(none).toBe('p__f8.jpg,p,unknown,unknown,8,266,0,,,,,,,,');
+  expect(none).toBe('p__f8.jpg,p,unknown,unknown,8,266,0,,,,,,,,,,0');
 });
 
 /** The ball is lost for the second half of its flight. */
@@ -115,4 +115,20 @@ test('scores are split by camera view, and count small balls and fixed spots', (
   const video = { runs: [run], truths, order, timesMs: new Map(), releaseFrame: null, aspect: ASPECT };
   const groups = breakdown([{ ...video, view: 'batter-end' }, { ...video, view: 'bowler-end' }], 'view', [runKey(run)], 0.3);
   expect([...new Set(groups.map((g) => g.group))]).toEqual(['batter-end', 'bowler-end']);
+});
+
+test('detection looks closer at an unsure candidate, once per frame, and records it apart', async () => {
+  const { fake, detector } = fakeDetector();
+  fake.objects = [{ classIndex: 0, score: 0.2, x: 0.5, y: 0.5, width: 0.01, height: 0.02 }];
+  fake.cropObjects = [{ classIndex: 0, score: 0.7, x: 0.501, y: 0.5, width: 0.01, height: 0.02 }];
+  const service = new BallDetectionService(detector);
+  jest.spyOn(service, 'load').mockResolvedValue({ id: 'm', name: 'm', classes: ['cricket-ball'], inputSize: 640, sizeBytes: 1 });
+  const frame = { frameIndex: 0, timestampMs: 0, localUri: 'file:///f.jpg', width: 1920, height: 1080 } as FrameRecord;
+  const result = await service.detect(frame, { width: 1920, height: 1080 }, 1, undefined, { previous: [] });
+  expect(fake.areas).toHaveLength(1);
+  expect(result.detections).toMatchObject([{ confidence: 0.7, zoomed: true }]);
+  expect(result.latencyMs).toBe(80);
+  const off = await service.detect(frame, { width: 1920, height: 1080 }, 1);
+  expect(off.detections).toMatchObject([{ confidence: 0.2 }]);
+  expect(fake.areas).toHaveLength(1);
 });

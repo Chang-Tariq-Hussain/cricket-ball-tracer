@@ -70,7 +70,7 @@ const BEFORE_TOP_MS = 100;
 const LOST: Ball = { state: 'lost', box: null, detectionId: null, confidence: null, manual: false };
 
 /** The user's labels replace the model's candidates on the frames they cover. */
-function candidatesFor({ frames, results, annotations, aspect }: DeliveryInput): Candidate[] {
+export function candidatesFor({ frames, results, annotations, aspect }: DeliveryInput): Candidate[] {
   return frames.flatMap(({ frameIndex, timestampMs }, frame): Candidate[] => {
     const label = annotations?.get(frameIndex);
     if (label?.noBall) return [];

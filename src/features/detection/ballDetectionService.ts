@@ -5,6 +5,8 @@ import { readJson, writeJson } from '@/services/storage/json';
 import { BALL_CLASSES, type BallClass, type BoundingBox, type Detection, type FrameResult, type Grid, type ModelInfo, type Size } from '@/types/detection';
 import type { FrameRecord } from '@/types/frames';
 
+import { merge, zoomRegions } from './zoom';
+
 /** Kept low so the confidence slider can be changed without running the model again. */
 export const MIN_STORED_SCORE = 0.05;
 
@@ -111,7 +113,11 @@ export class BallDetectionService {
     await this.native.release().catch(() => undefined);
   }
 
-  async detect(frame: FrameRecord, video: Size, grid: Grid, previous?: FrameRecord): Promise<FrameResult> {
+  async detect(
+    frame: FrameRecord, video: Size, grid: Grid, previous?: FrameRecord,
+    /** Set to look again, closer up; carries the previous frame's candidates. */
+    zoom?: { previous: Detection[] },
+  ): Promise<FrameResult> {
     const model = await this.load();
     if (!frame.localUri) throw new DetectionError('This frame has no image.');
     const output = await this.native.detect(frame.localUri, MIN_STORED_SCORE, grid);
@@ -126,8 +132,32 @@ export class BallDetectionService {
         toDetection(o, `${model.id}-${frame.frameIndex}-${grid}-${n}`, model, frame.timestampMs, original),
       ),
     };
+    if (zoom) await this.lookCloser(result, frame, video, model, zoom.previous);
     await this.addScene(result, frame.localUri, previous?.localUri ?? null);
     return result;
+  }
+
+  /** The closer look only adds to what the whole frame gave, so its failure is not the frame's. */
+  private async lookCloser(result: FrameResult, frame: FrameRecord, video: Size, model: ModelInfo, previous: Detection[]) {
+    const regions = zoomRegions(result.detections, previous, frame, model.inputSize);
+    if (!regions.length) return;
+    try {
+      const output = await this.native.detect(
+        frame.localUri!,
+        MIN_STORED_SCORE,
+        1,
+        regions.flatMap((r) => [r.x, r.y, r.width, r.height]),
+      );
+      const original = orient(video, frame);
+      const closer = output.objects.map((o, n) => ({
+        ...toDetection(o, `${model.id}-${frame.frameIndex}-zoom-${n}`, model, frame.timestampMs, original),
+        zoomed: true,
+      }));
+      result.latencyMs += output.latencyMs;
+      result.detections = merge(result.detections, closer, frame.width / frame.height);
+    } catch {
+      // Keep the whole-frame result.
+    }
   }
 
   /** Searches one part of a frame; boxes are still relative to the whole frame. */

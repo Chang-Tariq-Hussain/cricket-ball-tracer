@@ -1,5 +1,5 @@
 /** Pure edits of a frame's labels. None of them touch model results. */
-import type { BoundingBox, Detection, FrameAnnotation, LabelClass } from '@/types/detection';
+import type { BoundingBox, Detection, FrameAnnotation, FrameTag, LabelClass } from '@/types/detection';
 
 export const emptyAnnotation = (frameIndex: number, timestampMs: number): FrameAnnotation => ({
   frameIndex,
@@ -44,7 +44,12 @@ export const removeBox = (a: FrameAnnotation, index: number): FrameAnnotation =>
   boxes: a.boxes.filter((_, i) => i !== index),
 });
 
-export const markNoBall = (a: FrameAnnotation): FrameAnnotation => ({ ...a, boxes: [], noBall: true });
+export const markNoBall = (a: FrameAnnotation): FrameAnnotation => ({ ...a, boxes: [], noBall: true, tags: [] });
+
+export const toggleTag = (a: FrameAnnotation, tag: FrameTag): FrameAnnotation => {
+  const tags = a.tags ?? [];
+  return { ...a, tags: tags.includes(tag) ? tags.filter((t) => t !== tag) : [...tags, tag] };
+};
 
 /** Whether this frame can be used as training data. Rejecting alone does not say where the ball is. */
 export const isLabelled = (a: FrameAnnotation) => a.noBall || a.boxes.length > 0;

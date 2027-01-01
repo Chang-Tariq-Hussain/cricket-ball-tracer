@@ -17,6 +17,7 @@ export interface RunInput {
   modelName: string;
   grid: number;
   focused?: boolean;
+  zoom?: boolean;
   /** Set for a run that uses what the user marked: the pitch and the release. */
   hints?: Pick<DeliveryInput, 'calibration' | 'releaseFrame' | 'releasePoint' | 'picks' | 'arm'>;
 }
@@ -42,6 +43,7 @@ export function snapshot(input: RunInput, createdAt: number): { run: SavedRun; d
     appVersion: APP_VERSION,
     grid: input.grid,
     focused: input.focused ?? false,
+    zoom: input.zoom ?? false,
     createdAt,
     guided: !!input.hints,
     // A marked release cannot also be used to score the release estimate.
@@ -53,6 +55,7 @@ export function snapshot(input: RunInput, createdAt: number): { run: SavedRun; d
       return [
         {
           frameIndex,
+          ms: result.latencyMs,
           candidates: result.detections.map((d) => ({
             box: d.box,
             confidence: d.confidence,

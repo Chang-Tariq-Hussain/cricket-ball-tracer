@@ -35,6 +35,15 @@ export class SettingsRepository {
     return this.set('detectionGrid', String(grid));
   }
 
+  /** On unless the user turned it off. */
+  async getZoom(): Promise<boolean> {
+    return (await this.get('detectionZoom')) !== 'off';
+  }
+
+  setZoom(on: boolean): Promise<void> {
+    return this.set('detectionZoom', on ? 'on' : 'off');
+  }
+
   private async get(key: string): Promise<string | null> {
     const row = await this.db.getFirstAsync<{ value: string }>('SELECT value FROM settings WHERE key = ?', [key]);
     return row?.value ?? null;

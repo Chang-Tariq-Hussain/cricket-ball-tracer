@@ -83,7 +83,7 @@ Fine-tuning from your current weights is the sensible first experiment.
 | App tests (automated, fake detector) | 123 passed |
 | TypeScript check | passed |
 | ML tool tests | 17 passed |
-| Android build and emulator tests | BUILD_CI |
+| Android build and emulator tests | passed (GitHub Actions run 53119029690: APK build and emulator tests) |
 | Synthetic accuracy comparison | not run (a fake model cannot show detection quality) |
 | Real video | not run |
 | Physical phone | not run |
